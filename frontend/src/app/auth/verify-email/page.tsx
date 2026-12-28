@@ -2,22 +2,21 @@
 
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { Suspense, useEffect } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useAuth } from '@/components/AuthProvider';
 import { useI18n } from '@/components/I18nProvider';
 import { LoadFailed } from '@/components/LoadFailed';
 import { useLoad } from '@/components/useLoad';
 import { ResendButton } from '@/components/VerifyEmail';
+import { heldPress } from '@/lib/account';
 import { api, ApiError } from '@/lib/api';
 import { errorText } from '@/lib/errors';
-import { safeNext } from '@/lib/utils';
 
-/** Shown after signing up, and opened by the link in the email. */
+/** Opened by the link in the email. */
 function VerifyEmail() {
   const { t } = useI18n();
   const { user, refreshUser } = useAuth();
-  const params = useSearchParams();
-  const token = params.get('token');
+  const token = useSearchParams().get('token');
   const { data: confirmed, error, reload } = useLoad(token ?? '', async () => {
     if (!token) return false;
     await api.verifyEmail(token);
@@ -26,6 +25,9 @@ function VerifyEmail() {
   const expired = error instanceof ApiError && error.code === 'link_expired';
   const taken = error instanceof ApiError && error.code === 'email_taken';
   useEffect(() => { if (confirmed) refreshUser(); }, [confirmed, refreshUser]);
+  // The page where somebody pressed something that needs a confirmed address, see useAccountPress.
+  const [story, setStory] = useState('');
+  useEffect(() => setStory(heldPress()?.path ?? ''), []);
 
   // A link that no longer works may have been for another address than the one that counts.
   if (error && (taken || (expired && user?.email_verified))) {
@@ -40,7 +42,6 @@ function VerifyEmail() {
 
   // The link may be opened on another device than the one that is waiting.
   const done = confirmed || user?.email_verified;
-  const next = safeNext(params.get('next'));
 
   if (error && !expired) return <div className="mx-auto max-w-sm px-4 py-20"><LoadFailed onRetry={reload} /></div>;
   if (confirmed === undefined && !expired) return <div className="mx-auto max-w-sm px-4 py-20"><div className="h-32 animate-pulse rounded-lg bg-[var(--bg-secondary)]" /></div>;
@@ -51,7 +52,9 @@ function VerifyEmail() {
         {done ? t('emailConfirmed') : expired ? t('linkExpired') : t('verifyBody', { email: user?.email ?? t('email') })}
       </p>
       <div className="flex flex-wrap gap-2">
-        <Link href={next} className={done ? 'btn-primary' : 'btn-secondary'}>{t(next.startsWith('/novel/') ? 'goBack' : next === '/write' ? 'startWriting' : 'startReading')}</Link>
+        {story ? <Link href={story} className={done ? 'btn-primary' : 'btn-secondary'}>{t('goBack')}</Link>
+          : done && user && user.role !== 'reader' ? <Link href="/dashboard" className="btn-primary">{t('myStories')}</Link>
+          : <Link href="/" className={done ? 'btn-primary' : 'btn-secondary'}>{t('startReading')}</Link>}
         {!done && (user ? <ResendButton /> : expired && <Link href="/auth/login?next=/settings" className="btn-primary">{t('signIn')}</Link>)}
       </div>
       {/* The address stands above, so this is where people see that they mistyped it. */}

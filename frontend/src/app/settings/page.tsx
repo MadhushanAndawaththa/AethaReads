@@ -9,6 +9,7 @@ import { useI18n } from '@/components/I18nProvider';
 import { LanguageSettings, useStoryLanguage } from '@/components/Languages';
 import { LoadFailed } from '@/components/LoadFailed';
 import { MembersOnly } from '@/components/MembersOnly';
+import { PasswordField } from '@/components/PasswordField';
 import { ProfileForm } from '@/components/ProfileForm';
 import { useToast } from '@/components/Toast';
 import { useLoad } from '@/components/useLoad';
@@ -188,7 +189,7 @@ function Email({ user, profile, reload }: { user: User; profile?: CurrentProfile
           {user.email_verified && profile?.email_links && <p className="mb-4 text-sm text-[var(--text-secondary)]">{t('changeEmailHint')}</p>}
           <form onSubmit={submit} className="space-y-4">
             <Field label={t('newEmail')} type="email" autoComplete="email" maxLength={254} value={email} onText={setEmail} />
-            <Field label={t('password')} type="password" autoComplete="current-password" value={password} onText={setPassword} />
+            <PasswordField label={t('password')} autoComplete="current-password" value={password} onText={setPassword} />
             {problem}
             <button disabled={busy} className="btn-secondary">{t('changeEmail')}</button>
           </form>
@@ -212,11 +213,8 @@ function Password() {
   return (
     <Row id="password" title={t('password')}>
       <form onSubmit={submit} className="space-y-4">
-        <Field label={t('currentPassword')} type="password" autoComplete="current-password" value={current} onText={setCurrent} />
-        <div>
-          <Field label={t('newPassword')} type="password" minLength={8} autoComplete="new-password" aria-describedby="new-password-hint" value={next} onText={setNext} />
-          <p id="new-password-hint" className="mt-1 text-sm text-[var(--text-muted)]">{t('passwordHint')}</p>
-        </div>
+        <PasswordField label={t('currentPassword')} autoComplete="current-password" value={current} onText={setCurrent} />
+        <PasswordField label={t('newPassword')} hint={t('passwordHint')} minLength={8} autoComplete="new-password" value={next} onText={setNext} />
         {problem}
         <p className="flex flex-wrap items-center gap-4">
           <button disabled={busy} className="btn-secondary">{t('changePassword')}</button>
@@ -243,7 +241,7 @@ function DeleteAccount({ user }: { user: User }) {
       {user.role !== 'reader' && <p className="mb-2">{t('deleteAccountKeep')} <Link href="/dashboard" className="link">{t('myStories')}</Link></p>}
       <form onSubmit={submit} className="mt-4 space-y-4">
         {user.has_password
-          ? <Field label={t('password')} type="password" autoComplete="current-password" value={proof} onText={setProof} />
+          ? <PasswordField label={t('password')} autoComplete="current-password" value={proof} onText={setProof} />
           : <Field label={t('typeUsername', { name: user.username })} type="text" autoComplete="off" autoCapitalize="none" value={proof} onText={setProof} />}
         {problem}
         <button disabled={busy} className="btn-primary !bg-red-700 hover:!bg-red-800">{t('deleteAccount')}</button>

@@ -1,14 +1,12 @@
 'use client';
 
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AuthResponse, User } from '@/lib/types';
+import { dropPress, maySignedIn, rememberSession } from '@/lib/account';
 import { api, ApiError, setCsrfToken } from '@/lib/api';
-import { errorText } from '@/lib/errors';
 import { adoptLocalProgress, dropAccountProgress } from '@/lib/localProgress';
 import { turnPushOff } from '@/lib/push';
-import { useI18n } from './I18nProvider';
-import { useToast } from './Toast';
 
 interface AuthContextType {
   user: User | null;
@@ -16,7 +14,9 @@ interface AuthContextType {
   /** Nobody could be asked who is here. The site is asked again until it answers. */
   unsure: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, username: string, password: string) => Promise<void>;
+  register: (email: string, name: string, password: string) => Promise<User>;
+  /** For somebody whom Google sent here for the first time. */
+  joinWithGoogle: (name: string) => Promise<void>;
   /** Fails when the site cannot be reached: the person is then still signed in. */
   logout: () => Promise<void>;
   /** For good, with everything the person published. */
@@ -27,14 +27,6 @@ interface AuthContextType {
   /** Who is signed in, once that is known. Fails without a connection. */
   whoIsHere: () => Promise<User | null>;
 }
-
-// Remembers that this browser has signed in, so visitors who never did are not
-// charged two failing requests on every page.
-const SESSION_HINT = 'aetha-session';
-const hint = {
-  get: () => { try { return localStorage.getItem(SESSION_HINT) === '1'; } catch { return true; } },
-  set: (on: boolean) => { try { if (on) localStorage.setItem(SESSION_HINT, '1'); else localStorage.removeItem(SESSION_HINT); } catch {} },
-};
 
 const ASK_AGAIN_MS = 15_000;
 
@@ -55,7 +47,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const meet = useCallback((person: User | null) => {
     known.current = person;
-    hint.set(!!person);
+    rememberSession(!!person);
     setUser(person);
     return person;
   }, []);
@@ -77,7 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [welcome, meet]);
 
   useEffect(() => {
-    if (!hint.get()) {
+    if (!maySignedIn()) {
       setLoading(false);
       return;
     }
@@ -99,16 +91,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return answer.current;
   }), [refreshUser]);
 
-  const enter = async (data: AuthResponse) => { answer.current = welcome(data); await answer.current; setUnsure(false); };
+  const enter = async (data: AuthResponse) => { answer.current = welcome(data); await answer.current; setUnsure(false); return data.user; };
 
-  const login = async (email: string, password: string) => enter(await api.login(email, password));
+  const login = async (email: string, password: string) => { await enter(await api.login(email, password)); };
 
-  const register = async (email: string, username: string, password: string) => enter(await api.register(email, username, password));
+  const register = async (email: string, name: string, password: string) => enter(await api.register(email, name, password));
+
+  const joinWithGoogle = async (name: string) => { await enter(await api.joinWithGoogle(name)); };
 
   /** What belongs to the account leaves a device that others may use too. */
   const leave = async () => {
     await turnPushOff().catch(() => {});
     dropAccountProgress();
+    dropPress();
     setCsrfToken('');
     setLeftAt(pathname);
     answer.current = Promise.resolve(meet(null));
@@ -126,7 +121,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, unsure, login, register, logout, deleteAccount, left: leftAt === pathname, refreshUser, whoIsHere }}>
+    <AuthContext.Provider value={{ user, loading, unsure, login, register, joinWithGoogle, logout, deleteAccount, left: leftAt === pathname, refreshUser, whoIsHere }}>
       {children}
     </AuthContext.Provider>
   );
@@ -136,26 +131,4 @@ export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');
   return ctx;
-}
-
-/**
- * For buttons that need an account: gives the person, or sends a visitor to sign in and
- * come back. A press that comes before the page knows who is here waits for the answer.
- */
-export function useNeedAccount() {
-  const { whoIsHere } = useAuth();
-  const { t } = useI18n();
-  const { toast } = useToast();
-  const router = useRouter();
-  const pathname = usePathname();
-  return useCallback(async () => {
-    try {
-      const user = await whoIsHere();
-      if (!user) router.push(`/auth/login?next=${encodeURIComponent(pathname)}`);
-      return user;
-    } catch (err) {
-      toast(errorText(err, t), 'error');
-      return null;
-    }
-  }, [whoIsHere, router, pathname, toast, t]);
 }

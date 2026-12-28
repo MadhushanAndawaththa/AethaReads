@@ -50,7 +50,6 @@ test('a long list goes on over several pages', async ({ page }) => {
   test.slow(); // it publishes 21 poems first
   const { password } = await register(page, 'writer');
   const call = await caller(page);
-  await call('post', '/api/author/become', {});
   const tag = `list-${Date.now()}`;
   for (let i = 1; i <= 21; i++) {
     const id = crypto.randomUUID();
@@ -74,10 +73,10 @@ test('somebody deletes the own account, and what they published goes with it', a
   await page.goto('/settings');
   const fold = page.locator('#delete');
   await fold.locator('summary').click();
-  await fold.getByLabel('Password').fill('not the password');
+  await fold.getByLabel('Password', { exact: true }).fill('not the password');
   await fold.getByRole('button', { name: 'Delete account' }).click();
   await expect(fold.getByRole('alert')).toBeVisible();
-  await fold.getByLabel('Password').fill(writer.password);
+  await fold.getByLabel('Password', { exact: true }).fill(writer.password);
   await fold.getByRole('button', { name: 'Delete account' }).click();
   await expect(page.getByText('Your account is deleted.')).toBeVisible();
   await expect(page).toHaveURL('/');
@@ -86,7 +85,7 @@ test('somebody deletes the own account, and what they published goes with it', a
   expect((await visitor.goto(path))?.status()).toBe(404);
   await visitor.goto('/auth/login');
   await visitor.getByLabel('Email').fill(writer.email);
-  await visitor.getByLabel('Password').fill(writer.password);
+  await visitor.getByLabel('Password', { exact: true }).fill(writer.password);
   await visitor.locator('form').getByRole('button', { name: 'Sign in' }).click();
   await expect(visitor.getByText('The email or the password is not right.')).toBeVisible();
 });

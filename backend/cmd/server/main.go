@@ -48,7 +48,7 @@ func main() {
 	pushRepo := repository.NewPushRepository(db)
 
 	cacheService := cache.NewCacheService(rdb, cfg.Cache.ChapterTTL, cfg.Cache.NovelTTL, cfg.Cache.CatalogTTL)
-	author := handlers.NewAuthorHandler(authorRepo, novelRepo, userRepo, feedbackRepo, libraryRepo, communityRepo, cacheService, cfg.UploadDir, cfg.Auth.RequireEmailVerification)
+	author := handlers.NewAuthorHandler(authorRepo, novelRepo, userRepo, feedbackRepo, libraryRepo, communityRepo, challengeRepo, cacheService, cfg.UploadDir, cfg.Auth.RequireEmailVerification)
 
 	ctx := context.Background()
 	if len(os.Args) > 1 {

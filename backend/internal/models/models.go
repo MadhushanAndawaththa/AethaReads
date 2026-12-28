@@ -119,6 +119,16 @@ type ChallengeEntry struct {
 	Place *int `json:"place" db:"place"`
 }
 
+// ChallengeWork is a story of the writer who is looking at a challenge: it is entered, or
+// it could be.
+type ChallengeWork struct {
+	ID           string `json:"id" db:"id"`
+	Title        string `json:"title" db:"title"`
+	ChapterCount int    `json:"chapter_count" db:"chapter_count"`
+	WordCount    int64  `json:"word_count" db:"word_count"`
+	Entered      bool   `json:"entered" db:"entered"`
+}
+
 type ReadingStreak struct {
 	Current   int  `json:"current"`
 	Longest   int  `json:"longest"`
@@ -400,7 +410,7 @@ type AuditEntry struct {
 
 type RegisterRequest struct {
 	Email    string `json:"email"`
-	Username string `json:"username"`
+	Name     string `json:"name"` // what others see, in any script
 	Password string `json:"password"`
 }
 
@@ -455,6 +465,8 @@ type CreateNovelRequest struct {
 	// Chapter is the text of a short story or a poem, which is written and published
 	// in one go. It takes its title from the work.
 	Chapter *CreateChapterRequest `json:"chapter"`
+	// Challenge is the slug of the challenge it is written for, if any.
+	Challenge string `json:"challenge"`
 }
 
 type UpdateNovelRequest struct {
@@ -594,6 +606,8 @@ type PaginatedResponse struct {
 type CreatedNovel struct {
 	*Novel
 	Chapter *Chapter `json:"chapter,omitempty"`
+	// EntryRefused is the code of why it does not take part in the challenge it was written for.
+	EntryRefused string `json:"entry_refused,omitempty"`
 }
 
 type NovelDetailResponse struct {

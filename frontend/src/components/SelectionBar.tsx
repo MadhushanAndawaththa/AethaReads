@@ -1,10 +1,9 @@
 'use client';
 
-import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState, type RefObject } from 'react';
 import { api } from '@/lib/api';
 import { errorText } from '@/lib/errors';
-import { useAuth } from './AuthProvider';
+import { useAccountPress } from './AccountPress';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import { useI18n } from './I18nProvider';
@@ -67,10 +66,6 @@ interface Props {
 /** Appears when a reader selects words: share them as a picture, or point out a mistake in them. */
 export function SelectionBar({ text, chapterId, path, novelTitle, author, canCorrect }: Props) {
   const { t } = useI18n();
-  const { whoIsHere } = useAuth();
-  const { toast } = useToast();
-  const router = useRouter();
-  const pathname = usePathname();
   const [picked, setPicked] = useState<Picked | null>(null);
   const [open, setOpen] = useState<{ kind: 'quote' | 'correct'; picked: Picked } | null>(null);
 
@@ -86,19 +81,12 @@ export function SelectionBar({ text, chapterId, path, novelTitle, author, canCor
     return () => { clearTimeout(timer); document.removeEventListener('selectionchange', look); };
   }, [text]);
 
-  const start = async (kind: 'quote' | 'correct') => {
-    if (!picked) return;
-    if (kind === 'correct') {
-      try {
-        if (!(await whoIsHere())) return toast(t('signInFirst'), 'info', { label: t('signIn'), onClick: () => router.push(`/auth/login?next=${encodeURIComponent(pathname)}`) });
-      } catch (err) {
-        return toast(errorText(err, t), 'error');
-      }
-    }
-    setOpen({ kind, picked });
+  const start = (kind: 'quote' | 'correct', words: Picked) => {
+    setOpen({ kind, picked: words });
     setPicked(null);
     window.getSelection()?.removeAllRanges();
   };
+  const correct = useAccountPress(`correct:${chapterId}`, t('suggestCorrection'), (words: Picked) => start('correct', words), { confirmed: true });
 
   const button = 'flex min-h-11 items-center gap-2 whitespace-nowrap rounded-md px-3 text-sm font-semibold hover:bg-[var(--bg-hover)]';
   return (
@@ -106,8 +94,8 @@ export function SelectionBar({ text, chapterId, path, novelTitle, author, canCor
       {picked && !open && (
         <div className="pointer-events-none fixed inset-x-2 bottom-20 z-[46] flex justify-center md:bottom-8">
           <div className="card animate-slide-up pointer-events-auto flex flex-wrap justify-center p-1 shadow-2xl" onMouseDown={(event) => event.preventDefault()}>
-            <button onClick={() => start('quote')} className={button}><Icon name="picture" className="h-4 w-4" /> {t('shareQuote')}</button>
-            {canCorrect && picked.around && <button onClick={() => start('correct')} className={button}><Icon name="pen" className="h-4 w-4" /> {t('suggestCorrection')}</button>}
+            <button onClick={() => start('quote', picked)} className={button}><Icon name="picture" className="h-4 w-4" /> {t('shareQuote')}</button>
+            {canCorrect && picked.around && <button onClick={() => correct(picked)} className={button}><Icon name="pen" className="h-4 w-4" /> {t('suggestCorrection')}</button>}
           </div>
         </div>
       )}

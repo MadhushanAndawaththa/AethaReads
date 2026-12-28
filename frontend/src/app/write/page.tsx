@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { StartWriting } from '@/components/BecomeAuthor';
+import { StartWriting } from '@/components/StartWriting';
 import { getI18n } from '@/lib/i18n-server';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -30,8 +30,8 @@ export default async function WritePage() {
   const { t, locale } = await getI18n();
   return (
     <div className="mx-auto max-w-3xl px-4 py-10 md:py-16">
-      <h1 className="font-display text-3xl font-extrabold leading-tight sm:text-4xl md:text-5xl">{t('becomeAuthorTitle')}</h1>
-      <p className="mb-7 mt-3 max-w-xl text-lg leading-relaxed text-[var(--text-secondary)]">{t('becomeAuthorBody')}</p>
+      <h1 className="font-display text-3xl font-extrabold leading-tight sm:text-4xl md:text-5xl">{t('writeTitle')}</h1>
+      <p className="mb-7 mt-3 max-w-xl text-lg leading-relaxed text-[var(--text-secondary)]">{t('writeFree')}</p>
       <StartWriting />
       <ol className="mt-14 space-y-8">
         {STEPS[locale].map(([title, body], i) => (

@@ -20,7 +20,7 @@ func NewUsageRepository(db *sqlx.DB) *UsageRepository {
 // What leaves no other trace in the database and so needs counting. Most readers have no
 // account, so nobody would know which language they prefer either.
 var countedFeatures = []string{
-	"listen", "quote", "offline", "translate", "import", "export",
+	"listen", "quote", "offline", "translate", "import", "export", "press",
 	"language_si", "language_en", "language_ta", "story_language",
 }
 

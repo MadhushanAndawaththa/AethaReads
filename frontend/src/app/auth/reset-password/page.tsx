@@ -3,7 +3,10 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
+import { errorStyle } from '@/components/AuthForm';
 import { useI18n } from '@/components/I18nProvider';
+import { PasswordField } from '@/components/PasswordField';
+import { heldPress } from '@/lib/account';
 import { api, ApiError } from '@/lib/api';
 import { errorText } from '@/lib/errors';
 
@@ -22,7 +25,8 @@ function ResetPassword() {
     setError('');
     try {
       await api.resetPassword(token ?? '', password);
-      router.push('/auth/login?reset=1');
+      // The link opened in a new tab. If somebody was about to follow or comment, that page is next.
+      router.push(`/auth/login?reset=1&next=${encodeURIComponent(heldPress()?.path ?? '/')}`);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'link_expired') setExpired(true);
       else setError(errorText(err, t));
@@ -40,12 +44,8 @@ function ResetPassword() {
         </>
       ) : (
         <form method="post" onSubmit={submit} className="space-y-4">
-          <label className="block">
-            <span className="field-label">{t('newPassword')}</span>
-            <input type="password" name="password" autoComplete="new-password" required minLength={8} aria-describedby="password-hint" value={password} onChange={(event) => setPassword(event.target.value)} className="field" />
-            <span id="password-hint" className="mt-1 block text-sm text-[var(--text-muted)]">{t('passwordHint')}</span>
-          </label>
-          {error && <p role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm">{error}</p>}
+          <PasswordField label={t('newPassword')} hint={t('passwordHint')} name="password" autoComplete="new-password" minLength={8} value={password} onText={setPassword} />
+          {error && <p role="alert" className={errorStyle}>{error}</p>}
           <button disabled={busy} className="btn-primary w-full py-3">{t(busy ? 'saving' : 'changePassword')}</button>
         </form>
       )}

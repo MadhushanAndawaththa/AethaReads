@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import { dropPress } from '@/lib/account';
 import { errorText } from '@/lib/errors';
 import { LOCALE_NAMES, LOCALES, type MessageKey } from '@/lib/i18n';
 import type { ReadingTheme } from '@/lib/types';
@@ -81,8 +82,9 @@ export function Header() {
             <Link href={user && user.role !== 'reader' ? '/dashboard' : '/write'} className="btn-secondary hidden text-sm sm:inline-flex">
               <Icon name="pen" className="h-4 w-4" /> {t('write')}
             </Link>
-            {!loading && !unsure && !user && (
-              <Link href="/auth/login" className="btn-primary whitespace-nowrap text-sm">{t('signIn')}</Link>
+            {/* The two forms lead to each other, and keep the way back. */}
+            {!loading && !unsure && !user && !/^\/auth\/(login|register)$/.test(pathname) && (
+              <Link href={pathname === '/' || pathname.startsWith('/auth/') ? '/auth/login' : `/auth/login?next=${encodeURIComponent(pathname)}`} onClick={dropPress} className="btn-primary whitespace-nowrap text-sm">{t('signIn')}</Link>
             )}
 
             <div className="relative" ref={menuRef}>

@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { errorText } from '@/lib/errors';
 import type { ReadingList } from '@/lib/types';
-import { useAuth, useNeedAccount } from './AuthProvider';
+import { useAccountPress } from './AccountPress';
+import { useAuth } from './AuthProvider';
 import { Dialog } from './Dialog';
 import { Icon } from './Icon';
 import { useI18n } from './I18nProvider';
@@ -15,7 +16,6 @@ export function SaveButton({ slug, className = 'btn-secondary' }: { slug: string
   const { user } = useAuth();
   const { t } = useI18n();
   const { toast } = useToast();
-  const needAccount = useNeedAccount();
   const [lists, setLists] = useState<ReadingList[] | null>(null);
   const [choosing, setChoosing] = useState(false);
   const saved = !!lists?.some((list) => list.has);
@@ -25,8 +25,7 @@ export function SaveButton({ slug, className = 'btn-secondary' }: { slug: string
     else setLists(null);
   }, [user, slug]);
 
-  const press = async () => {
-    if (!(await needAccount())) return;
+  const press = useAccountPress(`save:${slug}`, t('save'), async () => {
     try {
       const known = lists ?? (await api.getMyLists(slug)).data;
       if (known.some((list) => list.has)) {
@@ -39,11 +38,11 @@ export function SaveButton({ slug, className = 'btn-secondary' }: { slug: string
     } catch (err) {
       toast(errorText(err, t), 'error');
     }
-  };
+  });
 
   return (
     <>
-      <button onClick={press} aria-pressed={saved} className={`${className} ${saved ? '!text-[var(--accent)]' : ''}`}>
+      <button onClick={() => press()} aria-pressed={saved} className={`${className} ${saved ? '!text-[var(--accent)]' : ''}`}>
         <Icon name="bookmark" filled={saved} className="h-4 w-4" /> {t(saved ? 'saved' : 'save')}
       </button>
       {choosing && lists && <ListPicker slug={slug} lists={lists} onChange={setLists} onClose={() => setChoosing(false)} />}

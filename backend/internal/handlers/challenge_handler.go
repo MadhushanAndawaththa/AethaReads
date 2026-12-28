@@ -38,6 +38,15 @@ func (h *ChallengeHandler) Get(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"challenge": challenge, "entries": entries})
 }
 
+// GET /api/author/challenges/:slug/works — my stories that are in it, and those that fit
+func (h *ChallengeHandler) GetMyWorks(c *fiber.Ctx) error {
+	works, err := h.repo.GetWorks(c.Context(), c.Params("slug"), middleware.GetUserID(c))
+	if err != nil {
+		return refused(c, err)
+	}
+	return c.JSON(fiber.Map{"data": works})
+}
+
 // POST /api/author/challenges/:slug/enter
 func (h *ChallengeHandler) Enter(c *fiber.Ctx) error {
 	var req struct {
@@ -53,5 +62,5 @@ func (h *ChallengeHandler) Enter(c *fiber.Ctx) error {
 	if err := h.repo.Enter(c.Context(), challenge, req.NovelID, middleware.GetUserID(c)); err != nil {
 		return refused(c, err)
 	}
-	return c.JSON(fiber.Map{"message": "Your novel is entered"})
+	return c.JSON(fiber.Map{"message": "Your story is entered"})
 }

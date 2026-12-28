@@ -30,6 +30,7 @@ import { useTheme } from './ThemeProvider';
 import { useToast } from './Toast';
 import { useLoad } from './useLoad';
 import { useReadingPosition } from './useReadingPosition';
+import { WriterCard } from './WriterCard';
 
 const READ_AFTER_MS = 10_000;
 const TOP_BAR = 64;
@@ -47,6 +48,7 @@ export function ChapterReader({ data }: { data: ChapterReadResponse }) {
   const title = onePart ? novelTitle : chapter.title;
   const path = `/novel/${slug}/${number}`;
   const { user } = useAuth();
+  const mine = !!user && user.username === username;
   const { t, locale } = useI18n();
   const { theme, setTheme } = useTheme();
   const { toast } = useToast();
@@ -200,6 +202,11 @@ export function ChapterReader({ data }: { data: ChapterReadResponse }) {
     </Choice>
   );
 
+  // Poems travel as pictures, so that comes first where the whole poem fits on one. The link is there too.
+  const share = (look = 'btn-secondary') => (data.novel_type === 'poetry' && shown === 'original' && fitsPicture(html)
+    ? <button onClick={() => setPicture(textRef.current?.innerText ?? '')} className={look}><Icon name="share" className="h-4 w-4" /> {t('share')}</button>
+    : <ShareButton path={path} title={onePart ? `${title} – ${author}` : `${novelTitle}: ${title}`} className={look} />);
+
   const barStyle = 'fixed inset-x-0 z-40 bg-[var(--bg-primary)] border-[var(--border-color)] transition-transform duration-200';
   const iconButton = 'flex h-11 w-11 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]';
 
@@ -243,6 +250,7 @@ export function ChapterReader({ data }: { data: ChapterReadResponse }) {
       )}
 
       <article className="mx-auto px-5 pb-10 pt-24" style={{ maxWidth: settings.maxWidth }}>
+        {mine && <WriterCard chapter={chapter} onePart={!!onePart} share={share('btn-primary text-sm')} />}
         <header className="mb-10">
           {!onePart && <p className="mb-1 text-sm text-[var(--text-muted)]">{t('chapterN', { n: number })} / {total} · {readingTime(chapter.word_count, t)}</p>}
           <h1 className="font-display text-3xl font-extrabold leading-tight md:text-4xl">{title}</h1>
@@ -283,10 +291,7 @@ export function ChapterReader({ data }: { data: ChapterReadResponse }) {
         <div className="actions mb-6">
           <HeartButton chapterId={chapter.id} count={chapter.like_count} />
           <button onClick={openComments} aria-expanded={showComments} className="btn-secondary"><Icon name="comment" className="h-4 w-4" /> <span>{t('comments')}{data.comment_count > 0 && <span className="ml-1.5 tabular-nums opacity-80">{data.comment_count}</span>}</span></button>
-          {/* Poems travel as pictures, so that comes first where the whole poem fits on one. The link is there too. */}
-          {data.novel_type === 'poetry' && shown === 'original' && fitsPicture(html)
-            ? <button onClick={() => setPicture(textRef.current?.innerText ?? '')} className="btn-secondary"><Icon name="share" className="h-4 w-4" /> {t('share')}</button>
-            : <ShareButton path={path} title={onePart ? `${title} – ${author}` : `${novelTitle}: ${title}`} />}
+          {share()}
           {/* A story has it on its own page, which readers of a single text do not pass. */}
           {onePart && <SaveButton slug={slug} />}
         </div>
@@ -295,8 +300,9 @@ export function ChapterReader({ data }: { data: ChapterReadResponse }) {
           {prev && <Link href={`/novel/${slug}/${prev}`} rel="prev" className="btn-secondary hidden flex-1 py-3 md:inline-flex"><Icon name="back" className="h-4 w-4" /> {t('previous')}</Link>}
           {next && <Link href={`/novel/${slug}/${next}`} rel="next" className="btn-primary flex-[2] py-3">{t('chapterN', { n: next })} <Icon name="forward" className="h-4 w-4" /></Link>}
         </div>
-        {!next && <EndOfStory data={data} />}
+        {/* Right below the button that opens them, and before what leads on to other stories. */}
         <div ref={commentsRef} id="comments" className="scroll-mt-20">{showComments && <CommentSection chapterId={chapter.id} authorUsername={username} />}</div>
+        {!next && <EndOfStory data={data} />}
         <p className="mt-10 text-center"><ReportButton targetType="chapter" targetId={chapter.id} /></p>
       </div>
 
@@ -311,7 +317,7 @@ export function ChapterReader({ data }: { data: ChapterReadResponse }) {
       )}
 
       {listening && <ListenBar key={shown} text={textRef} title={title} language={textLanguage} fromTop={listening === 'top'} onEnd={chapterHeard} onClose={stopListening} />}
-      <SelectionBar text={textRef} chapterId={chapter.id} path={path} novelTitle={novelTitle} author={author} canCorrect={shown === 'original' && !!username && user?.username !== username} />
+      <SelectionBar text={textRef} chapterId={chapter.id} path={path} novelTitle={novelTitle} author={author} canCorrect={shown === 'original' && !!username && !mine} />
       {picture && <QuoteDialog quote={picture} title={title} author={author} path={path} text={textRef} onClose={() => setPicture('')} />}
     </>
   );

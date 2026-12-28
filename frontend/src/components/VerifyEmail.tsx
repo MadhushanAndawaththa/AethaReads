@@ -6,25 +6,29 @@ import { api } from '@/lib/api';
 import { errorText } from '@/lib/errors';
 import { useAuth } from './AuthProvider';
 import { useI18n } from './I18nProvider';
-import { useToast } from './Toast';
 
-/** Sends the message with the link once more. */
+/** Sends the message with the link once more, and says so in its own place: it may stand in a dialog. */
 export function ResendButton() {
   const { t } = useI18n();
-  const { toast } = useToast();
   const [busy, setBusy] = useState(false);
+  const [answer, setAnswer] = useState('');
   const send = async () => {
     setBusy(true);
     try {
       await api.resendVerification();
-      toast(t('verifySent'), 'success');
+      setAnswer(t('verifySent'));
     } catch (err) {
-      toast(errorText(err, t), 'error');
+      setAnswer(errorText(err, t));
     } finally {
       setBusy(false);
     }
   };
-  return <button type="button" onClick={send} disabled={busy} className="btn-secondary text-sm">{t('verifyResend')}</button>;
+  return (
+    <>
+      {!answer && <button type="button" onClick={send} disabled={busy} className="btn-secondary text-sm">{t('verifyResend')}</button>}
+      <span role="status" className="text-sm font-semibold">{answer}</span>
+    </>
+  );
 }
 
 /** The link in an email opens in another tab. Back in this one, the page looks again. */
@@ -40,13 +44,11 @@ export function useLinkOpened(waiting: boolean, look: () => unknown) {
 /** Reminds people to confirm their address, and goes away by itself once they have. */
 export function VerifyEmail() {
   const { t } = useI18n();
-  const { user, refreshUser } = useAuth();
-  const waiting = !!user && !user.email_verified;
+  const { user } = useAuth();
   // An address on the same page is no visit for the browser, so the settings hear of it (useOpenRow).
   const settings = usePathname() === '/settings' ? '' : '/settings';
-  useLinkOpened(waiting, refreshUser);
 
-  if (!waiting) return null;
+  if (!user || user.email_verified) return null;
   return (
     <section className="mb-8 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4">
       <h2 className="font-bold">{t('verifyTitle')}</h2>

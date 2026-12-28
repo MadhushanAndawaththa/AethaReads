@@ -128,3 +128,21 @@ func TestReadEmail(t *testing.T) {
 		}
 	}
 }
+
+func TestReadName(t *testing.T) {
+	for typed, want := range map[string]string{
+		"  නිමල්   පෙරේරා ":     "නිමල් පෙරේරා",
+		"ශ්\u200dරීනි":          "ශ්\u200dරීනි",
+		"கவிதா":                 "கவிதா",
+		"Two\nlines":            "Two lines",
+		"":                      "",
+		"\u200b \u200d":         "",
+		"...":                   "",
+		strings.Repeat("a", 60): strings.Repeat("a", 60),
+		strings.Repeat("a", 61): "",
+	} {
+		if got := readName(typed); got != want {
+			t.Errorf("%q: got %q, want %q", typed, got, want)
+		}
+	}
+}

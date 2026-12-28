@@ -11,9 +11,9 @@ import (
 
 	"aetha-backend/internal/content"
 	"aetha-backend/internal/models"
+	"aetha-backend/internal/phonetic"
 
 	"github.com/google/uuid"
-	"github.com/gosimple/slug"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 )
@@ -115,6 +115,14 @@ func sanitizeChapterIDs(chapterIDs []string) []string {
 
 // ===================== Novel Management =====================
 
+const longestAddress = 60
+
+// storyAddress is what a link to a story or a challenge ends with. Titles may repeat, so a
+// part of the id goes with them.
+func storyAddress(title, id string) string {
+	return strings.TrimPrefix(phonetic.Address(title, longestAddress)+"-"+id, "-")
+}
+
 func (r *AuthorRepository) CreateNovel(ctx context.Context, authorID string, req *models.CreateNovelRequest) (*models.Novel, error) {
 	uid := uuid.New()
 	if req.ID != "" {
@@ -124,7 +132,7 @@ func (r *AuthorRepository) CreateNovel(ctx context.Context, authorID string, req
 		}
 	}
 	id := uid.String()
-	novelSlug := slug.Make(req.Title) + "-" + id[:8]
+	novelSlug := storyAddress(req.Title, id[:8])
 	status := normalizeNovelStatus(req.Status)
 	novelType := normalizeNovelType(req.NovelType)
 	language := normalizeNovelLanguage(req.Language)

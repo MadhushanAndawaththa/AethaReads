@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { api } from '@/lib/api';
 import { errorText } from '@/lib/errors';
-import { useNeedAccount } from './AuthProvider';
+import { useAccountPress } from './AccountPress';
 import { Dialog } from './Dialog';
 import { useI18n } from './I18nProvider';
 import { ReasonList } from './Reasons';
@@ -16,13 +16,13 @@ interface Props {
 }
 
 export function ReportButton({ targetType, targetId, className = 'touch-compact py-2 text-sm text-[var(--text-muted)] hover:text-[var(--accent)]' }: Props) {
-  const needAccount = useNeedAccount();
   const { t } = useI18n();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [details, setDetails] = useState('');
   const [busy, setBusy] = useState(false);
+  const press = useAccountPress(`report:${targetId}`, t('report'), () => setOpen(true));
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -43,7 +43,7 @@ export function ReportButton({ targetType, targetId, className = 'touch-compact 
 
   return (
     <>
-      <button type="button" onClick={async () => { if (await needAccount()) setOpen(true); }} className={className}>{t('report')}</button>
+      <button type="button" onClick={() => press()} className={className}>{t('report')}</button>
       {open && (
         <Dialog title={t('reportWhy')} onClose={() => setOpen(false)}>
           <form onSubmit={submit}>

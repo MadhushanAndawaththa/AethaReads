@@ -7,6 +7,7 @@ import { Cover } from '@/components/Cover';
 import { SupportLink } from '@/components/EndOfStory';
 import { FollowButton } from '@/components/FollowButton';
 import { Icon } from '@/components/Icon';
+import { IfMine } from '@/components/IfMine';
 import { MoreMenu } from '@/components/MoreMenu';
 import { NovelTabs } from '@/components/NovelTabs';
 import { AdultBadge, Awards, Facts, StatusBadge, Suggestions } from '@/components/novels';
@@ -118,8 +119,12 @@ export default async function NovelPage({ params }: Props) {
           </dl>
           <div className="flex flex-wrap gap-2 [&>*]:flex-auto sm:[&>*]:flex-none">
             {chapters.length > 0 && <StartButton slug={slug} className="!basis-full sm:!basis-auto" />}
-            {/* A finished story has nothing new to announce. */}
-            <FollowButton slug={slug} onlyIfFollowing={novel.status === 'completed'} />
+            <IfMine username={novel.author_username} others={
+              // A finished story has nothing new to announce.
+              <FollowButton slug={slug} onlyIfFollowing={novel.status === 'completed'} />
+            }>
+              <Link href={`/dashboard/novel/${novel.id}`} className="btn-secondary"><Icon name="pen" className="h-4 w-4" /> {t('edit')}</Link>
+            </IfMine>
             <SaveButton slug={slug} />
             <div className="flex gap-2 [&>span]:flex-1">
               <ShareButton path={storyPath(novel)} title={onePart ? `${novel.title} – ${novel.author}` : novel.title} className="btn-secondary w-full" />

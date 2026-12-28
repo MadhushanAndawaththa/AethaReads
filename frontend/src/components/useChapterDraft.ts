@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, ApiError, type ChapterInput } from '@/lib/api';
 import { getChapterEditorialError, type ChapterPublicationStatus } from '@/lib/chapterEditorialValidation';
+import { formatDayTime } from '@/lib/dates';
 import { errorText } from '@/lib/errors';
 import type { Chapter } from '@/lib/types';
 import { newId } from '@/lib/utils';
+import { useConfirmFirst } from './AccountPress';
 import { useI18n } from './I18nProvider';
 import { useToast } from './Toast';
 
@@ -43,6 +45,8 @@ const stored = (chapter: Chapter): OnSite => ({
   status: chapter.status as ChapterPublicationStatus,
 });
 
+const keyOf = (name: string) => `aetha-draft-${name}`;
+
 function begin(key: string, chapter?: Chapter) {
   const site = chapter ? stored(chapter) : { text: { title: '', content: '', note: '' }, status: 'draft' as const };
   let copy: Copy | null = null;
@@ -61,8 +65,10 @@ interface Options {
   chapter?: Chapter;
   /** Brings a new text to the site, under an id that stays the same when it has to be sent again. */
   create: (id: string, body: ChapterInput) => Promise<Chapter>;
-  /** Called when a new text has arrived there. */
-  onCreated?: (chapter: Chapter) => void;
+  /** Brings along what belongs to the text but is kept apart from it, each time before a change to it. */
+  alongside?: (body: ChapterInput) => Promise<unknown>;
+  /** Called after the writer has saved. `was` is the status until then, and missing for a new text. True means that another page opens. */
+  onSaved?: (chapter: Chapter, was?: ChapterPublicationStatus) => boolean;
 }
 
 export type ChapterDraft = ReturnType<typeof useChapterDraft>;
@@ -74,11 +80,13 @@ export type ChapterDraft = ReturnType<typeof useChapterDraft>;
  *
  * Use it with a `key` for each chapter, and only in the browser.
  */
-export function useChapterDraft({ name, chapter, create, onCreated }: Options) {
-  const { t } = useI18n();
+export function useChapterDraft({ name, chapter, create, alongside, onSaved }: Options) {
+  const { t, locale } = useI18n();
   const { toast } = useToast();
-  const storageKey = `aetha-draft-${chapter?.id ?? name}`;
-  const [first] = useState(() => begin(storageKey, chapter));
+  const confirmFirst = useConfirmFirst();
+  /** Once a new text is on the site, its name on this device is the id. */
+  const storageKey = useRef(keyOf(chapter?.id ?? name));
+  const [first] = useState(() => begin(storageKey.current, chapter));
 
   const [text, setText] = useState(first.text);
   const [onSite, setOnSite] = useState<OnSite>(first.site);
@@ -106,17 +114,17 @@ export function useChapterDraft({ name, chapter, create, onCreated }: Options) {
   // ── On this device ───────────────────────────────────────
   const kept = useRef(first.kept);
   const forget = useCallback(() => {
-    try { localStorage.removeItem(storageKey); } catch {}
+    try { localStorage.removeItem(storageKey.current); } catch {}
     kept.current = false;
-  }, [storageKey]);
+  }, []);
   const keep = useCallback(() => {
     const { text: mine, rival: other } = now.current;
     if (other || !same(mine, site.current.text)) {
       const copy: Copy = { ...mine, base: site.current.version, rival: other, sentAs: sentAs.current };
-      try { localStorage.setItem(storageKey, JSON.stringify(copy)); } catch {}
+      try { localStorage.setItem(storageKey.current, JSON.stringify(copy)); } catch {}
       kept.current = true;
     } else if (kept.current) forget(); // another window's copy is not ours to remove
-  }, [storageKey, forget]);
+  }, [forget]);
 
   useEffect(() => {
     const timer = setTimeout(keep, KEEP_AFTER_MS);
@@ -148,13 +156,15 @@ export function useChapterDraft({ name, chapter, create, onCreated }: Options) {
   /** Sends what is on the screen, and gives what the site has now. Null when another version has to be looked at first. */
   const send = async (status: ChapterPublicationStatus, publishAt?: string): Promise<Chapter | null> => {
     const mine = now.current.text;
-    const store = () => {
+    const store = async () => {
       const body = {
         title: mine.title.trim(), content_md: mine.content, author_note: mine.note.trim(), status,
         publish_at: status === 'scheduled' && publishAt ? new Date(publishAt).toISOString() : undefined,
       };
       const { version } = site.current;
-      return version ? api.updateChapter(id.current, version, body) : create(id.current, body);
+      if (!version) return create(id.current, body);
+      await alongside?.(body);
+      return api.updateChapter(id.current, version, body);
     };
 
     let answer: Chapter;
@@ -182,6 +192,11 @@ export function useChapterDraft({ name, chapter, create, onCreated }: Options) {
       answer = await store();
     }
     unanswered.current = null;
+    if (!site.current.version) {
+      // From now on this is a draft like any other. The next new text begins empty.
+      forget();
+      storageKey.current = keyOf(answer.id);
+    }
     know({ ...stored(answer), text: mine });
     setRestored(false);
     setSavedAt(new Date());
@@ -199,7 +214,7 @@ export function useChapterDraft({ name, chapter, create, onCreated }: Options) {
 
     asked.current = true;
     setBusy(true);
-    const isNew = !site.current.version;
+    const was = site.current.version ? site.current.status : undefined;
     let leaving = false;
     try {
       await running.current; // the version that one makes is the one to go on from
@@ -210,13 +225,17 @@ export function useChapterDraft({ name, chapter, create, onCreated }: Options) {
         return send('draft');
       });
       if (!answer) return 'choose';
-      toast(t(asDraft ? 'savedAsDraft' : 'saved'), asDraft ? 'info' : 'success');
-      leaving = isNew;
-      if (isNew) onCreated?.(answer);
+      leaving = onSaved?.(answer, was) ?? false;
+      if (asDraft) {
+        toast(t('savedAsDraft'), 'info');
+        confirmFirst();
+      } else if (answer.status === 'scheduled') toast(t('comesOut', { date: formatDayTime(answer.published_at ?? publishAt ?? '', locale) }), 'success');
+      else if (answer.status === 'draft') toast(t('draftSaved'), 'success');
+      else if (!leaving) toast(t('saved'), 'success');
     } catch (err) {
       setError(err instanceof PublishedMeanwhile ? t('publishedMeanwhile') : errorText(err, t));
     } finally {
-      // After a new chapter another page opens. A second press until then would only confuse.
+      // Another page is about to open. A second press until then would only confuse.
       if (!leaving) {
         asked.current = false;
         setBusy(false);

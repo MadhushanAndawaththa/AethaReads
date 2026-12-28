@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react';
 import type { Locale } from '@/lib/i18n';
+import { ConfirmFirstProvider } from './AccountPress';
 import { AuthProvider } from './AuthProvider';
 import { BottomNav } from './BottomNav';
 import { ConfirmProvider } from './ConfirmDialog';
@@ -29,12 +30,14 @@ export function Document({ locale, chosen, contactEmail, children }: { locale: L
             <AuthProvider>
               <ToastProvider>
                 <ConfirmProvider>
-                  <Header />
-                  <main id="content" className="flex-1">{children}</main>
-                  <Footer contactEmail={contactEmail} />
-                  <div className="h-14 md:hidden" />
-                  <BottomNav />
-                  <PwaRegister />
+                  <ConfirmFirstProvider>
+                    <Header />
+                    <main id="content" className="flex-1">{children}</main>
+                    <Footer contactEmail={contactEmail} />
+                    <div className="h-14 md:hidden" />
+                    <BottomNav />
+                    <PwaRegister />
+                  </ConfirmFirstProvider>
                 </ConfirmProvider>
               </ToastProvider>
             </AuthProvider>

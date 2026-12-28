@@ -234,8 +234,8 @@ func Setup(app *fiber.App, h *Handlers, userRepo *repository.UserRepository, cfg
 		// Must come before the "/user" group: its sign-in check matches by prefix,
 		// so it would also guard "/users/...".
 		api.Get("/users/:username", h.Author.GetUserProfile)
-		api.Post("/users/:username/follow", authRequired, activeUser, verifiedEmail, csrf, communityWriteLimiter(), h.Community.SetFollowAuthor(true))
-		api.Delete("/users/:username/follow", authRequired, activeUser, verifiedEmail, csrf, communityWriteLimiter(), h.Community.SetFollowAuthor(false))
+		api.Post("/users/:username/follow", authRequired, activeUser, csrf, communityWriteLimiter(), h.Community.SetFollowAuthor(true))
+		api.Delete("/users/:username/follow", authRequired, activeUser, csrf, communityWriteLimiter(), h.Community.SetFollowAuthor(false))
 		api.Get("/users/:username/following", authRequired, h.Community.CheckFollowingAuthor)
 
 		// ── Auth routes ────────────────
@@ -244,6 +244,8 @@ func Setup(app *fiber.App, h *Handlers, userRepo *repository.UserRepository, cfg
 		auth.Post("/login", authWriteLimiter(), h.Auth.Login)
 		auth.Get("/google", h.Auth.GoogleRedirect)
 		auth.Get("/google/callback", h.Auth.GoogleCallback)
+		auth.Get("/google/new", h.Auth.GoogleNewcomer)
+		auth.Post("/google/new", authWriteLimiter(), h.Auth.JoinWithGoogle)
 		auth.Post("/refresh", refreshLimiter(), h.Auth.Refresh)
 		auth.Post("/logout", authRequired, csrf, communityWriteLimiter(), h.Auth.Logout)
 		auth.Get("/me", authRequired, h.Auth.GetMe)
@@ -253,33 +255,30 @@ func Setup(app *fiber.App, h *Handlers, userRepo *repository.UserRepository, cfg
 		auth.Post("/resend-verification", authWriteLimiter(), authRequired, csrf, activeUser, h.Auth.ResendVerification)
 
 		// ── Author routes (auth required) ────────────────
-		author := api.Group("/author", authRequired, activeUser)
-
-		// Become author — any authenticated user
-		author.Post("/become", csrf, h.Author.BecomeAuthor)
-
+		// Everybody may write. Each of these looks up only works of the person who asks.
+		author := api.Group("/author", authRequired, activeUser, csrf)
 		pictureLimiter := writerLimiter("pictures", 30, time.Hour)
-		authorProtected := author.Group("", middleware.RequireRole("author", "admin"), csrf)
-		authorProtected.Get("/novels", h.Author.GetMyNovels)
-		authorProtected.Post("/covers/validate", h.Author.ValidateCover)
-		authorProtected.Post("/covers", communityWriteLimiter(), pictureLimiter, h.Author.UploadCover)
-		authorProtected.Post("/challenges/:slug/enter", communityWriteLimiter(), h.Challenge.Enter)
-		authorProtected.Post("/preview", communityWriteLimiter(), h.Author.PreviewChapter)
-		authorProtected.Get("/novels/:id", h.Author.GetMyNovel)
-		authorProtected.Post("/novels", writerLimiter("stories", 50, 24*time.Hour), h.Author.CreateNovel)
-		authorProtected.Put("/novels/:id", h.Author.UpdateNovel)
-		authorProtected.Delete("/novels/:id", h.Author.DeleteNovel)
-		authorProtected.Get("/novels/:id/stats", h.Author.GetNovelStats)
-		authorProtected.Get("/novels/:id/export", communityWriteLimiter(), h.Author.ExportNovel)
-		authorProtected.Get("/novels/:id/corrections", h.Feedback.GetCorrections)
-		authorProtected.Put("/corrections/:id", h.Feedback.ResolveCorrection)
-		authorProtected.Get("/novels/:id/chapters", h.Author.GetMyChapters)
-		authorProtected.Post("/novels/:id/chapters", writerLimiter("chapters", 60, time.Hour), h.Author.CreateChapter)
-		authorProtected.Post("/novels/:id/chapters/bulk", h.Author.BulkChapterAction)
-		authorProtected.Get("/chapters/:id", h.Author.GetChapterForEdit)
-		authorProtected.Put("/chapters/:id", progressWriteLimiter(), h.Author.UpdateChapter)
-		authorProtected.Delete("/chapters/:id", h.Author.DeleteChapter)
-		authorProtected.Get("/stats", h.Author.GetStats)
+		author.Get("/novels", h.Author.GetMyNovels)
+		author.Post("/covers/validate", h.Author.ValidateCover)
+		author.Post("/covers", communityWriteLimiter(), pictureLimiter, h.Author.UploadCover)
+		author.Get("/challenges/:slug/works", h.Challenge.GetMyWorks)
+		author.Post("/challenges/:slug/enter", communityWriteLimiter(), h.Challenge.Enter)
+		author.Post("/preview", communityWriteLimiter(), h.Author.PreviewChapter)
+		author.Get("/novels/:id", h.Author.GetMyNovel)
+		author.Post("/novels", writerLimiter("stories", 50, 24*time.Hour), h.Author.CreateNovel)
+		author.Put("/novels/:id", h.Author.UpdateNovel)
+		author.Delete("/novels/:id", h.Author.DeleteNovel)
+		author.Get("/novels/:id/stats", h.Author.GetNovelStats)
+		author.Get("/novels/:id/export", communityWriteLimiter(), h.Author.ExportNovel)
+		author.Get("/novels/:id/corrections", h.Feedback.GetCorrections)
+		author.Put("/corrections/:id", h.Feedback.ResolveCorrection)
+		author.Get("/novels/:id/chapters", h.Author.GetMyChapters)
+		author.Post("/novels/:id/chapters", writerLimiter("chapters", 60, time.Hour), h.Author.CreateChapter)
+		author.Post("/novels/:id/chapters/bulk", h.Author.BulkChapterAction)
+		author.Get("/chapters/:id", h.Author.GetChapterForEdit)
+		author.Put("/chapters/:id", progressWriteLimiter(), h.Author.UpdateChapter)
+		author.Delete("/chapters/:id", h.Author.DeleteChapter)
+		author.Get("/stats", h.Author.GetStats)
 
 		// ── Community routes ────────────────
 		// Comments (public read, auth write)
@@ -297,11 +296,12 @@ func Setup(app *fiber.App, h *Handlers, userRepo *repository.UserRepository, cfg
 		api.Delete("/novels/:slug/reviews/mine", authRequired, activeUser, csrf, communityWriteLimiter(), h.Community.DeleteMyReview)
 		api.Post("/reviews/:id/vote", authRequired, activeUser, verifiedEmail, csrf, communityWriteLimiter(), h.Community.VoteReview)
 
-		// Follows
-		api.Post("/novels/:slug/follow", authRequired, activeUser, verifiedEmail, csrf, communityWriteLimiter(), h.Community.FollowNovel)
-		api.Delete("/novels/:slug/follow", authRequired, activeUser, verifiedEmail, csrf, communityWriteLimiter(), h.Community.UnfollowNovel)
+		// Neither following nor reporting shows anything to others, so nobody has to confirm
+		// an address for it first.
+		api.Post("/novels/:slug/follow", authRequired, activeUser, csrf, communityWriteLimiter(), h.Community.FollowNovel)
+		api.Delete("/novels/:slug/follow", authRequired, activeUser, csrf, communityWriteLimiter(), h.Community.UnfollowNovel)
 		api.Get("/novels/:slug/following", authRequired, activeUser, h.Community.CheckFollowing)
-		api.Post("/reports", authRequired, activeUser, verifiedEmail, csrf, communityWriteLimiter(), h.Community.CreateReport)
+		api.Post("/reports", authRequired, activeUser, csrf, communityWriteLimiter(), h.Community.CreateReport)
 
 		// Reading progress
 		api.Put("/novels/:slug/progress", authRequired, activeUser, csrf, progressWriteLimiter(), h.Community.UpdateProgress)

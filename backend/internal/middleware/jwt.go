@@ -113,21 +113,14 @@ func RenewSession() fiber.Handler {
 	}
 }
 
-// RequireRole restricts access to users with a specific role.
-func RequireRole(roles ...string) fiber.Handler {
-	return func(c *fiber.Ctx) error {
-		userRole, _ := c.Locals("userRole").(string)
-		for _, r := range roles {
-			if userRole == r {
-				return c.Next()
-			}
-		}
-		return c.Status(403).JSON(models.ErrorResponse{Error: "Insufficient permissions"})
-	}
-}
-
+// RequireAdmin follows RequireActiveUser, which looks up the role.
 func RequireAdmin() fiber.Handler {
-	return RequireRole("admin")
+	return func(c *fiber.Ctx) error {
+		if role, _ := c.Locals("userRole").(string); role != "admin" {
+			return c.Status(403).JSON(models.ErrorResponse{Error: "Insufficient permissions"})
+		}
+		return c.Next()
+	}
 }
 
 func RequireActiveUser(userRepo *repository.UserRepository) fiber.Handler {

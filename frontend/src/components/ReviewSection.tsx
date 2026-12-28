@@ -32,7 +32,7 @@ export function ReviewSection({ slug, authorUsername }: { slug: string; authorUs
   return (
     <section>
       <h2 className="section-title mb-1">{t('yourRating')}</h2>
-      <div className="mb-8"><MyRating slug={slug} authorUsername={authorUsername} onSaved={reload} /></div>
+      <div className="mb-8"><MyRating slug={slug} authorUsername={authorUsername} hash="#reviews" onSaved={reload} /></div>
 
       {!reviews && (error ? <LoadFailed onRetry={reload} /> : <div className="h-24 animate-pulse rounded-lg bg-[var(--bg-secondary)]" />)}
       {reviews?.length === 0 && <p className="text-[var(--text-muted)]">{t('noReviews')}</p>}

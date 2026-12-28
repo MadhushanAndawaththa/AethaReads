@@ -30,7 +30,7 @@ export default async function ChallengePage({ params }: Props) {
           getLanguageLabel(challenge.language, t) || t('allLanguages'), challenge.min_words > 0 && t('challengeMinWords', { n: challenge.min_words })].filter(Boolean).join(' · ')}
       </p>
       <p className="my-6 max-w-prose whitespace-pre-line text-lg leading-relaxed text-[var(--text-secondary)]">{challenge.description}</p>
-      {open ? <ChallengeEntry slug={slug} /> : <p className="font-semibold text-[var(--text-muted)]">{t(Date.now() < Date.parse(challenge.starts_at) ? 'challengeSoon' : 'challengeClosed')}</p>}
+      {open ? <ChallengeEntry challenge={challenge} /> : <p className="font-semibold text-[var(--text-muted)]">{t(Date.now() < Date.parse(challenge.starts_at) ? 'challengeSoon' : 'challengeClosed')}</p>}
       {winners.length > 0 && (
         <section className="mt-12">
           <h2 className="section-title mb-4">{t('winners')}</h2>

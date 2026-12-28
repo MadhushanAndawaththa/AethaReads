@@ -15,9 +15,9 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"aetha-backend/internal/config"
 	"aetha-backend/internal/email"
@@ -32,10 +32,19 @@ import (
 const pwResetTTL = 15 * time.Minute
 const emailVerificationTTL = 24 * time.Hour
 const oauthStateCookie = "oauth_state"
+const googleNewCookie = "google_new"
+const googleNewTTL = 30 * time.Minute
 const maxEmailLength = 255
 
-// Usernames appear in profile links, so they stay URL-safe.
-var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{3,30}$`)
+// readName gives a name the form in which others see it, or "" if it cannot be one. Any
+// script will do, and so does a pen name.
+func readName(typed string) string {
+	name := strings.Join(strings.Fields(typed), " ")
+	if len([]rune(name)) > 60 || strings.IndexFunc(name, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) < 0 {
+		return ""
+	}
+	return name
+}
 
 // readEmail gives an address the form in which accounts keep it, or "" if it is none.
 func readEmail(typed string) string {
@@ -81,11 +90,8 @@ func (h *AuthHandler) Register(c *fiber.Ctx) error {
 		return c.Status(400).JSON(models.ErrorResponse{Error: "Invalid request body"})
 	}
 
-	req.Username = strings.TrimSpace(req.Username)
-
-	// Validate
-	if req.Email == "" || req.Username == "" || req.Password == "" {
-		return c.Status(400).JSON(models.ErrorResponse{Error: "Email, username, and password are required"})
+	if req.Name = readName(req.Name); req.Name == "" {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Enter a name of 1 to 60 letters"})
 	}
 	if req.Email = readEmail(req.Email); req.Email == "" {
 		return c.Status(400).JSON(models.ErrorResponse{Error: "Enter a valid email address"})
@@ -93,19 +99,14 @@ func (h *AuthHandler) Register(c *fiber.Ctx) error {
 	if err := validatePassword(req.Password); err != nil {
 		return c.Status(400).JSON(models.ErrorResponse{Error: err.Error()})
 	}
-	if !usernamePattern.MatchString(req.Username) {
-		return c.Status(400).JSON(models.ErrorResponse{Error: "Username must be 3-30 letters, numbers or underscores (a-z). You can set a Sinhala or Tamil display name later."})
-	}
-
-	// Check uniqueness
 	if _, err := h.userRepo.GetByEmail(c.Context(), req.Email); err == nil {
 		return emailTaken(c)
 	}
-	if _, err := h.userRepo.GetByUsername(c.Context(), req.Username); err == nil {
-		return c.Status(409).JSON(models.ErrorResponse{Error: "Username already taken", Code: "name_taken"})
-	}
 
 	user, err := h.userRepo.Create(c.Context(), &req)
+	if repository.IsTaken(err) {
+		return emailTaken(c) // by the same person, who pressed twice
+	}
 	if err != nil {
 		log.Printf("register error: %v", err)
 		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to create account"})
@@ -116,7 +117,7 @@ func (h *AuthHandler) Register(c *fiber.Ctx) error {
 		// Nothing to verify against without a mail server.
 	} else if token, err := h.userRepo.CreateEmailVerificationToken(c.Context(), user.ID, user.Email, emailVerificationTTL); err == nil {
 		h.mayMail(c.Context(), "verify", user.ID) // the first of the messages that are counted
-		go h.sendVerificationEmail(user.Email, user.Username, readerLanguage(c, user.Language), token)
+		go h.sendVerificationEmail(user.Email, readerLanguage(c, user.Language), token)
 	} else {
 		log.Printf("register verification token error: %v", err)
 	}
@@ -179,10 +180,7 @@ func (h *AuthHandler) GoogleRedirect(c *fiber.Ctx) error {
 		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to start Google sign-in"})
 	}
 	state := hex.EncodeToString(stateBytes)
-	c.Cookie(&fiber.Cookie{
-		Name: oauthStateCookie, Value: state, Path: "/api/auth/google", HTTPOnly: true,
-		Secure: h.cfg.CookieSecure, SameSite: "Lax", Expires: time.Now().Add(10 * time.Minute),
-	})
+	h.googleCookie(c, oauthStateCookie, state, 10*time.Minute)
 	params := url.Values{
 		"state":         {state},
 		"client_id":     {h.cfg.GoogleClientID},
@@ -201,10 +199,7 @@ func (h *AuthHandler) GoogleCallback(c *fiber.Ctx) error {
 	}
 	failed := h.cfg.FrontendURL + "/auth/login?error=google"
 	state := c.Cookies(oauthStateCookie)
-	c.Cookie(&fiber.Cookie{
-		Name: oauthStateCookie, Path: "/api/auth/google", HTTPOnly: true,
-		Secure: h.cfg.CookieSecure, SameSite: "Lax", Expires: time.Now().Add(-time.Hour),
-	})
+	h.googleCookie(c, oauthStateCookie, "", -time.Hour)
 	code := c.Query("code")
 	if code == "" || state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(c.Query("state"))) != 1 {
 		return c.Redirect(failed)
@@ -250,7 +245,6 @@ func (h *AuthHandler) GoogleCallback(c *fiber.Ctx) error {
 		Email    string `json:"email"`
 		Verified bool   `json:"verified_email"`
 		Name     string `json:"name"`
-		Picture  string `json:"picture"`
 	}
 	if err := json.NewDecoder(infoResp.Body).Decode(&googleUser); err != nil {
 		log.Printf("google user info error: %v", err)
@@ -261,7 +255,13 @@ func (h *AuthHandler) GoogleCallback(c *fiber.Ctx) error {
 		return c.Redirect(failed)
 	}
 
-	user, err := h.userRepo.FindOrCreateOAuth(c.Context(), "google", googleUser.ID, strings.ToLower(googleUser.Email), googleUser.Name, googleUser.Picture)
+	newcomer := googleNewcomer{ID: googleUser.ID, Email: strings.ToLower(googleUser.Email), Name: googleUser.Name}
+	user, err := h.userRepo.FindOAuth(c.Context(), "google", newcomer.ID, newcomer.Email)
+	if repository.IsNotFound(err) {
+		if err = h.askForName(c, newcomer); err == nil {
+			return c.Redirect(h.cfg.FrontendURL + "/auth/callback?new=1")
+		}
+	}
 	if err != nil {
 		log.Printf("google oauth user error: %v", err)
 		return c.Redirect(failed)
@@ -278,6 +278,95 @@ func (h *AuthHandler) GoogleCallback(c *fiber.Ctx) error {
 		return c.Redirect(failed)
 	}
 	return c.Redirect(fmt.Sprintf("%s/auth/callback", h.cfg.FrontendURL))
+}
+
+// googleCookie keeps something in the browser that only the way through Google needs.
+func (h *AuthHandler) googleCookie(c *fiber.Ctx, name, value string, ttl time.Duration) {
+	c.Cookie(&fiber.Cookie{
+		Name: name, Value: value, Path: "/api/auth/google", HTTPOnly: true,
+		Secure: h.cfg.CookieSecure, SameSite: "Lax", Expires: time.Now().Add(ttl),
+	})
+}
+
+// googleNewcomer is somebody whom Google has introduced and who has no account yet. At
+// Google people use their real name. Many who write use another, so the account is opened
+// once they have said which name others see here.
+type googleNewcomer struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
+	Name  string `json:"name"`
+}
+
+func googleNewKey(token string) string { return "google:new:" + hashOf(token) }
+
+// askForName remembers a newcomer until the site has asked for the name.
+func (h *AuthHandler) askForName(c *fiber.Ctx, newcomer googleNewcomer) error {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	value, err := json.Marshal(newcomer)
+	if err != nil {
+		return err
+	}
+	token := hex.EncodeToString(raw)
+	h.googleCookie(c, googleNewCookie, token, googleNewTTL)
+	return h.rdb.Set(c.Context(), googleNewKey(token), value, googleNewTTL).Err()
+}
+
+// waitingNewcomer finds whom askForName remembered. If it is nobody any more, err is sql.ErrNoRows.
+func (h *AuthHandler) waitingNewcomer(c *fiber.Ctx) (newcomer googleNewcomer, err error) {
+	value, err := h.rdb.Get(c.Context(), googleNewKey(c.Cookies(googleNewCookie))).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return newcomer, sql.ErrNoRows
+	}
+	if err != nil {
+		return newcomer, err
+	}
+	return newcomer, json.Unmarshal(value, &newcomer)
+}
+
+// GET /api/auth/google/new — who is about to join with Google
+func (h *AuthHandler) GoogleNewcomer(c *fiber.Ctx) error {
+	newcomer, err := h.waitingNewcomer(c)
+	if err != nil {
+		return missing(c, err, "Google sign-in")
+	}
+	return c.JSON(fiber.Map{"email": newcomer.Email, "name": newcomer.Name})
+}
+
+// POST /api/auth/google/new — open the account, under the name they chose
+func (h *AuthHandler) JoinWithGoogle(c *fiber.Ctx) error {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Invalid request body"})
+	}
+	name := readName(req.Name)
+	if name == "" {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Enter a name of 1 to 60 letters"})
+	}
+	newcomer, err := h.waitingNewcomer(c)
+	if err != nil {
+		return missing(c, err, "Google sign-in")
+	}
+	// It exists already when the first answer was lost on the way and somebody presses again.
+	user, err := h.userRepo.FindOAuth(c.Context(), "google", newcomer.ID, newcomer.Email)
+	if repository.IsNotFound(err) {
+		user, err = h.userRepo.CreateOAuth(c.Context(), "google", newcomer.ID, newcomer.Email, name)
+	}
+	if err != nil {
+		return refused(c, err)
+	}
+	if user.SuspendedAt != nil {
+		return middleware.SuspendedError(c, user)
+	}
+	// Enough to press once more after a lost answer. Later, somebody else may be sitting here.
+	h.rdb.Expire(c.Context(), googleNewKey(c.Cookies(googleNewCookie)), time.Minute)
+	h.audit(user.ID, "auth.register", "user", user.ID, map[string]any{"email": user.Email, "provider": "google"})
+	h.shareLanguage(c, user)
+	return h.issueTokens(c, user)
 }
 
 // POST /api/auth/refresh — rotate refresh token
@@ -355,7 +444,7 @@ func (h *AuthHandler) ForgotPassword(c *fiber.Ctx) error {
 	if err == nil && user.PasswordHash != nil && h.mayMail(c.Context(), "reset", user.ID) {
 		token, err := h.createPasswordResetToken(c.Context(), user)
 		if err == nil {
-			go h.sendPasswordResetEmail(user.Email, user.Username, readerLanguage(c, user.Language), token)
+			go h.sendPasswordResetEmail(user.Email, readerLanguage(c, user.Language), token)
 			h.audit(user.ID, "auth.password_reset_requested", "user", user.ID, nil)
 		}
 	}
@@ -450,7 +539,7 @@ func (h *AuthHandler) ResendVerification(c *fiber.Ctx) error {
 		log.Printf("resend verification token error: %v", err)
 		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to send verification email"})
 	}
-	go h.sendVerificationEmail(user.Email, user.Username, readerLanguage(c, user.Language), token)
+	go h.sendVerificationEmail(user.Email, readerLanguage(c, user.Language), token)
 	h.audit(user.ID, "auth.email_verification_resent", "user", user.ID, nil)
 
 	return c.JSON(fiber.Map{"message": "Verification email sent."})
@@ -523,7 +612,7 @@ func (h *AuthHandler) ChangeEmail(c *fiber.Ctx) error {
 		h.audit(user.ID, "auth.email_change_requested", "user", user.ID, nil)
 		go h.sendEmailChange(user, req.Email, language, token)
 	} else {
-		go h.sendVerificationEmail(req.Email, user.Username, language, token)
+		go h.sendVerificationEmail(req.Email, language, token)
 	}
 	return c.JSON(fiber.Map{"mailed": true})
 }

@@ -4,14 +4,14 @@ import { api } from '@/lib/api';
 import type { Review } from '@/lib/types';
 import { MyRating } from './Stars';
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock('./AuthProvider', () => { const user = { id: 'u1', username: 'reader' }; return { useAuth: () => ({ user, loading: false }) }; });
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/novel/bus' }));
+vi.mock('./AuthProvider', () => { const user = { id: 'u1', username: 'reader', email_verified: true }; return { useAuth: () => ({ user, loading: false, whoIsHere: async () => user }) }; });
 
 it('changes the stars with one tap and leaves the words alone', async () => {
   const review = (overall_rating: number, body: string) => ({ id: 'r1', overall_rating, body }) as Review;
   vi.spyOn(api, 'getMyReview').mockResolvedValue({ review: review(4, 'Kept me awake.'), has_read: true });
   const save = vi.spyOn(api, 'saveReview').mockImplementation(async (_slug, rating, body) => review(rating, body ?? 'Kept me awake.'));
-  render(<MyRating slug="bus" />);
+  render(<MyRating slug="bus" hash="#reviews" />);
   const words = await screen.findByRole<HTMLTextAreaElement>('textbox');
 
   fireEvent.click(screen.getByRole('button', { name: '5 stars' }));

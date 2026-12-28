@@ -1,10 +1,10 @@
 'use client';
 
-import { useParams, useRouter } from 'next/navigation';
+import { useParams } from 'next/navigation';
 import { ChapterPage } from '@/components/ChapterPage';
+import { useSavedDraft } from '@/components/NewWork';
 
 export default function NewChapterPage() {
   const { id } = useParams<{ id: string }>();
-  const router = useRouter();
-  return <ChapterPage novelId={id} onCreated={() => router.push(`/dashboard/novel/${id}`)} />;
+  return useSavedDraft() ? null : <ChapterPage novelId={id} />;
 }

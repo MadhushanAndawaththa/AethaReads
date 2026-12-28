@@ -28,6 +28,14 @@ func missing(c *fiber.Ctx, err error, what string) error {
 	return busy(c)
 }
 
+// refusalCodes are for reasons that people meet often, so that the site can say them in the
+// language of the reader. See errors.ts.
+var refusalCodes = map[repository.Refusal]string{
+	repository.EntryAdult:    "entry_adult",
+	repository.EntryLanguage: "entry_language",
+	repository.EntryClosed:   "entry_closed",
+}
+
 // refused passes on why a request was turned down. A fault of the server has no reason
 // that would help anybody, so it goes to the log.
 func refused(c *fiber.Ctx, err error) error {
@@ -40,5 +48,5 @@ func refused(c *fiber.Ctx, err error) error {
 	if errors.Is(err, repository.ErrChapterChanged) {
 		status = 409
 	}
-	return c.Status(status).JSON(models.ErrorResponse{Error: reason.Error()})
+	return c.Status(status).JSON(models.ErrorResponse{Error: reason.Error(), Code: refusalCodes[reason]})
 }

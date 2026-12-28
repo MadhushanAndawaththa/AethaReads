@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import type { ChapterReadResponse, Novel } from '@/lib/types';
+import { useAuth } from './AuthProvider';
 import { Avatar } from './Avatar';
 import { FollowButton, FollowWriterButton } from './FollowButton';
 import { Icon } from './Icon';
@@ -33,6 +34,9 @@ export function SupportLink({ url = '' }: { url?: string }) {
   );
 }
 
+// This part of the page, for coming back to it after signing in.
+const PLACE = '#end';
+
 /** Who wrote this. After a good story, people look for more by the same writer. */
 function Writer({ data }: { data: ChapterReadResponse }) {
   const { t } = useI18n();
@@ -46,7 +50,7 @@ function Writer({ data }: { data: ChapterReadResponse }) {
         <h2 className="text-lg font-bold leading-snug"><Link href={`/user/${username}`} className="hover:text-[var(--accent)]">{author}</Link></h2>
         {bio && <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-[var(--text-secondary)]">{bio}</p>}
         <p className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-          <FollowWriterButton username={username} name={author} className="btn-secondary text-sm" />
+          <FollowWriterButton username={username} name={author} hash={PLACE} className="btn-secondary text-sm" />
           {others > 0 && <Link href={`/user/${username}`} className="link py-1 text-sm">{t('moreBy', { name: author })} ({others})</Link>}
         </p>
       </div>
@@ -54,10 +58,15 @@ function Writer({ data }: { data: ChapterReadResponse }) {
   );
 }
 
-/** What follows the last chapter: a rating or the next notice, the writer, a tip, and something else to read. Nobody gives a poem stars. */
+/**
+ * What follows the last chapter: a rating or the next notice, the writer, a tip, and something
+ * else to read. Nobody gives a poem stars, and writers neither rate nor follow themselves.
+ */
 export function EndOfStory({ data }: { data: ChapterReadResponse }) {
   const { t } = useI18n();
+  const { user } = useAuth();
   const { novel_slug: slug, novel_status: status, author_username: username } = data;
+  const mine = !!user && user.username === username;
   const [similar, setSimilar] = useState<Novel[]>([]);
   const completed = status === 'completed';
   const poem = data.one_part && data.novel_type === 'poetry';
@@ -65,21 +74,21 @@ export function EndOfStory({ data }: { data: ChapterReadResponse }) {
   useEffect(() => { api.getSimilar(slug).then((res) => setSimilar(res.data)).catch(() => {}); }, [slug]);
 
   return (
-    <div className="mt-10 space-y-8 border-t border-[var(--border-color)] pt-8">
-      {poem ? null : completed ? (
+    <div id="end" className="mt-10 scroll-mt-20 space-y-8 border-t border-[var(--border-color)] pt-8 empty:hidden">
+      {poem || mine ? null : completed ? (
         <section>
           <p className="text-[var(--text-secondary)]">{t('storyFinished')}</p>
           <h2 className="section-title mb-1">{t('howWasIt')}</h2>
-          <MyRating slug={slug} authorUsername={username} finished />
+          <MyRating slug={slug} authorUsername={username} hash={PLACE} finished />
         </section>
       ) : (
         <section>
           <h2 className="section-title">{t('endOfStory')}</h2>
           <p className="mb-4 mt-1 text-[var(--text-secondary)]">{t('endOfStoryFollow')}</p>
-          <FollowButton slug={slug} className="btn-primary" />
+          <FollowButton slug={slug} hash={PLACE} className="btn-primary" />
         </section>
       )}
-      {completed && <Writer data={data} />}
+      {completed && !mine && <Writer data={data} />}
       <SupportLink url={data.support_url} />
       {similar.length > 0 && (
         <section>

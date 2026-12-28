@@ -6,12 +6,17 @@ import { moderated } from './utils';
 const REASONS: Record<string, MessageKey> = {
   wrong_login: 'wrongLogin',
   email_taken: 'emailTaken',
-  name_taken: 'nameTaken',
   wrong_password: 'wrongPassword',
   wrong_name: 'wrongName',
   confirm_email: 'confirmEmailFirst',
   link_expired: 'linkExpired',
+  entry_adult: 'entryAdult',
+  entry_language: 'entryLanguage',
+  entry_closed: 'entryClosed',
 };
+
+/** Why a new text does not take part in the challenge it was written for. */
+export const entryRefused = (code: string, t: Translate): string => t(REASONS[code] ?? 'entryClosed');
 
 /**
  * What to tell somebody when a request failed. The server explains itself in English only,

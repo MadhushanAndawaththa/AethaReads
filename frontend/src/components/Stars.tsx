@@ -1,10 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { errorText } from '@/lib/errors';
+import { readLocalProgress } from '@/lib/localProgress';
 import type { Review } from '@/lib/types';
+import { useAccountPress } from './AccountPress';
 import { useAuth } from './AuthProvider';
 import { useI18n } from './I18nProvider';
 import { useToast } from './Toast';
@@ -22,27 +23,34 @@ export function Stars({ value }: { value: number }) {
 interface Props {
   slug: string;
   authorUsername?: string;
+  /** Where on the page the stars are. */
+  hash: string;
   /** Set where the reader has just finished the story, so nothing needs to be checked. */
   finished?: boolean;
   onSaved?: () => void;
 }
 
 /** One tap rates the story and is saved at once. Words are optional and come afterwards. */
-export function MyRating({ slug, authorUsername, finished = false, onSaved }: Props) {
+export function MyRating({ slug, authorUsername, hash, finished = false, onSaved }: Props) {
   const { t } = useI18n();
   const { user, loading } = useAuth();
   const { toast } = useToast();
-  const router = useRouter();
   const [review, setReview] = useState<Review | null>(null);
   const [hasRead, setHasRead] = useState<boolean | null>(finished || null);
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setReview(null);
+      setBody('');
+      setHasRead(finished || readLocalProgress().some((story) => story.slug === slug));
+      return;
+    }
     api.getMyReview(slug).then(({ review: mine, has_read: read }) => {
-      setReview(mine);
-      setBody(mine?.body ?? '');
+      // Stars that were just given are newer than this answer.
+      setReview((given) => given ?? mine);
+      setBody((words) => words || (mine?.body ?? ''));
       setHasRead(finished || read || !!mine);
     }).catch(() => setHasRead(true));
   }, [user, slug, finished]);
@@ -77,11 +85,12 @@ export function MyRating({ slug, authorUsername, finished = false, onSaved }: Pr
     }
   };
 
-  if (loading || (user && hasRead === null) || (user && user.username === authorUsername)) return null;
-  if (user && !hasRead) return <p className="text-sm text-[var(--text-muted)]">{t('readToRate')}</p>;
+  const press = useAccountPress(`rate:${slug}`, t('yourRating'), (star: number) => save(star), { confirmed: true, hash });
+
+  if (loading || hasRead === null || (user && user.username === authorUsername)) return null;
+  if (!hasRead) return <p className="text-sm text-[var(--text-muted)]">{t('readToRate')}</p>;
 
   const value = review?.overall_rating ?? 0;
-  const press = (star: number) => (user ? save(star) : router.push(`/auth/login?next=${encodeURIComponent(`/novel/${slug}#reviews`)}`));
   return (
     <div>
       <div role="group" aria-label={t('yourRating')} className="-ml-1.5 flex">
@@ -92,7 +101,7 @@ export function MyRating({ slug, authorUsername, finished = false, onSaved }: Pr
           </button>
         ))}
       </div>
-      {!review && <p className="text-sm text-[var(--text-muted)]">{t(user ? 'tapToRate' : 'signInToRate')}</p>}
+      {!review && <p className="text-sm text-[var(--text-muted)]">{t(user ? 'tapToRate' : 'needsAccount')}</p>}
       {review && (
         <form className="mt-2 max-w-xl" onSubmit={(event) => { event.preventDefault(); save(value, body); }}>
           <textarea value={body} onChange={(event) => setBody(event.target.value)} rows={body ? 4 : 2} maxLength={2000} placeholder={t('reviewBody')} aria-label={t('reviewBody')} className="field resize-y" />

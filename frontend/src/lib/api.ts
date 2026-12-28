@@ -3,7 +3,6 @@ import type { Locale, StoryLanguage } from './i18n';
 import type {
   Novel,
   NovelType,
-  NovelWithGenres,
   NovelDetailResponse,
   ChapterReadResponse,
   PaginatedResponse,
@@ -31,12 +30,14 @@ import type {
   Award,
   Challenge,
   ChallengeEntry,
+  ChallengeWork,
   ReadingStreak,
   ReadingList,
   ReadingListPage,
   ReviewByReader,
   FollowedAuthor,
   Correction,
+  MyNovel,
   NovelStats,
   Usage,
   UserProfile,
@@ -220,7 +221,7 @@ export const api = {
     fetch(`/api/novels/${slug}/chapters/${number}/view`, { method: 'POST', credentials: 'include', keepalive: true }),
 
   /** Counts one use of a tool, without saying whose, so an editor can see which tools earn their place. */
-  countUse: (feature: 'listen' | 'quote' | 'offline' | 'translate' | 'import' | 'export') => {
+  countUse: (feature: 'listen' | 'quote' | 'offline' | 'translate' | 'import' | 'export' | 'press') => {
     fetch(`/api/use/${feature}`, { method: 'POST', keepalive: true }).catch(() => {});
   },
 
@@ -228,6 +229,10 @@ export const api = {
 
   getChallenge: (slug: string) =>
     fetcher<{ challenge: Challenge; entries: ChallengeEntry[] }>(`/api/challenges/${encodeURIComponent(slug)}`),
+
+  /** The stories of whoever asks that are in this challenge, and those that fit. */
+  getChallengeWorks: (slug: string) =>
+    authFetcher<{ data: ChallengeWork[] }>(`/api/author/challenges/${encodeURIComponent(slug)}/works`),
 
   enterChallenge: (slug: string, novelId: string) =>
     authFetcher<{ message: string }>(`/api/author/challenges/${slug}/enter`, {
@@ -250,10 +255,20 @@ export const api = {
     fetcher<{ data: ContentWarning[] }>('/api/content-warnings'),
 
   // ── Auth ────────────────
-  register: (email: string, username: string, password: string) =>
+  register: (email: string, name: string, password: string) =>
     authFetcher<AuthResponse>('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ email, username, password }),
+      body: JSON.stringify({ email, name, password }),
+    }),
+
+  /** Whom Google has just sent here for the first time. Gone after half an hour. */
+  getGoogleNewcomer: () =>
+    authFetcher<{ email: string; name: string }>('/api/auth/google/new'),
+
+  joinWithGoogle: (name: string) =>
+    authFetcher<AuthResponse>('/api/auth/google/new', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
     }),
 
   login: (email: string, password: string) =>
@@ -309,7 +324,7 @@ export const api = {
     }),
 
   getMyNovel: (id: string) =>
-    authFetcher<{ novel: NovelWithGenres; pending_corrections: number }>(`/api/author/novels/${id}`),
+    authFetcher<MyNovel>(`/api/author/novels/${id}`),
 
   /** The id is made here, like that of a chapter. */
   createNovel: (data: NovelInput) =>
@@ -317,9 +332,9 @@ export const api = {
       method: 'POST', body: JSON.stringify(data),
     }),
 
-  /** A short story or a poem, together with its text. */
-  createPiece: (data: NovelInput & { chapter: ChapterInput & { id: string } }) =>
-    authFetcher<Novel & { chapter: Chapter }>('/api/author/novels', {
+  /** A short story or a poem, together with its text, and entered in the challenge it was written for. */
+  createPiece: (data: NovelInput & { chapter: ChapterInput & { id: string }; challenge?: string }) =>
+    authFetcher<Novel & { chapter: Chapter; entry_refused?: string }>('/api/author/novels', {
       method: 'POST', body: JSON.stringify(data),
     }),
 
@@ -377,9 +392,6 @@ export const api = {
 
   getAuthorStats: () =>
     authFetcher<{ total_novels: number; total_chapters: number; total_views: number; total_follows: number }>('/api/author/stats'),
-
-  becomeAuthor: () =>
-    authFetcher<{ message: string; role: string }>('/api/author/become', { method: 'POST' }),
 
   // ── Comments ────────────────
   getComments: (chapterId: string, page = 1) =>

@@ -69,10 +69,10 @@ test('a mistyped email address is put right in the settings', async ({ page, bro
   await page.goto('/settings#email');
   const row = page.locator('#email');
   await row.getByLabel('New email').fill(email);
-  await row.getByLabel('Password').fill('not the password');
+  await row.getByLabel('Password', { exact: true }).fill('not the password');
   await row.getByRole('button', { name: 'Change email' }).click();
   await expect(row.getByRole('alert')).toBeVisible();
-  await row.getByLabel('Password').fill(user.password);
+  await row.getByLabel('Password', { exact: true }).fill(user.password);
   await row.getByRole('button', { name: 'Change email' }).click();
   await expect(row.locator('summary')).toContainText(email);
 

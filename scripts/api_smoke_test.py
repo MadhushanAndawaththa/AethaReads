@@ -7,11 +7,13 @@ a development database, never against the live site.
     python scripts/api_smoke_test.py [http://127.0.0.1:8080]
 """
 import base64
+import hashlib
 import http.cookiejar
 import json
 import re
 import secrets
 import struct
+import subprocess
 import sys
 import time
 import urllib.error
@@ -19,9 +21,11 @@ import urllib.request
 import uuid
 import zlib
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 # Not "localhost": Windows tries IPv6 first, which adds two seconds to every call.
 BASE = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "http://127.0.0.1:8080"
+ROOT = Path(__file__).resolve().parent.parent
 DEMO_PASSWORD = "aetha-demo-password"
 RUN = secrets.token_hex(4)
 failures = 0
@@ -61,7 +65,7 @@ class Client:
 
     def register(self, name):
         s, r = self.call("POST", "/api/auth/register", {
-            "email": f"{name}_{RUN}@example.test", "username": f"{name}_{RUN}", "password": "correct horse 1"})
+            "email": f"{name}_{RUN}@example.test", "name": f"{name}_{RUN}", "password": "correct horse 1"})
         self.csrf = r.get("csrf_token", "")
         return s, r
 
@@ -104,13 +108,16 @@ check("register", s == 200 and writer.csrf, (s, r))
 check("sign-ups are usable without a mail server", r["user"]["email_verified"], r)
 reader.register("reader")
 other.register("other")
-s, r = Client("x").call("POST", "/api/auth/register", {"email": "a@b.lk", "username": "bad name/..", "password": "long enough"})
-check("unsafe username rejected", s == 400, (s, r))
+s, r = Client("x").call("POST", "/api/auth/register", {"email": f"none_{RUN}@example.test", "name": " \u200b.", "password": "long enough"})
+check("nobody goes without a name", s == 400, (s, r))
+twins = [Client("x").call("POST", "/api/auth/register", {"email": f"twin{n}_{RUN}@example.test", "name": f"නිමල් {RUN}", "password": "correct horse 1"})[1]["user"] for n in (1, 2)]
+names = [person["username"] for person in twins]
+check("a page gets its address from the name, also from the same one twice",
+      names[0] == f"nimal_{RUN}" and re.fullmatch(rf"nimal_{RUN}_\d+", names[1]) and {person["display_name"] for person in twins} == {f"නිමල් {RUN}"}, names)
 codes = [Client("x").call("POST", path, body)[1].get("code") for path, body in [
     ("/api/auth/login", {"email": f"writer_{RUN}@example.test", "password": "not this one"}),
-    ("/api/auth/register", {"email": f"writer_{RUN}@example.test", "username": f"new_{RUN}", "password": "correct horse 1"}),
-    ("/api/auth/register", {"email": f"new_{RUN}@example.test", "username": f"writer_{RUN}", "password": "correct horse 1"})]]
-check("common mistakes carry a code the site can translate", codes == ["wrong_login", "email_taken", "name_taken"], codes)
+    ("/api/auth/register", {"email": f"writer_{RUN}@example.test", "name": "New", "password": "correct horse 1"})]]
+check("common mistakes carry a code the site can translate", codes == ["wrong_login", "email_taken"], codes)
 session = next(c.value for c in reader.jar if c.name == "refresh_token")
 tabs = [Client("tab").call("POST", "/api/auth/refresh", headers={"Cookie": f"refresh_token={session}"})[0] for _ in range(2)]
 check("two tabs can renew the session together", tabs == [200, 200], tabs)
@@ -123,12 +130,26 @@ check("demo admin signs in", s == 200, s)
 s, _ = writer.call("GET", "/api/admin/novels")
 check("ordinary user is kept out of admin", s == 403, s)
 
+# Google cannot be asked here, so what it says about a newcomer is put in its place.
+def redis(*command):
+    return subprocess.run(["docker", "compose", "exec", "-T", "redis", "redis-cli", *command], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+
+token, google = secrets.token_hex(32), Client("google")
+ticket = "google:new:" + hashlib.sha256(token.encode()).hexdigest()
+redis("SET", ticket, json.dumps({"id": RUN, "email": f"google_{RUN}@example.test", "name": "Real Name"}), "EX", "1800")
+known = {"Cookie": f"google_new={token}"}
+s, r = google.call("GET", "/api/auth/google/new", headers=known)
+check("somebody new from Google is asked for a name", s == 200 and r == {"email": f"google_{RUN}@example.test", "name": "Real Name"}, (s, r))
+joined = [google.call("POST", "/api/auth/google/new", {"name": f"Pen {RUN}"}, headers=known) for _ in range(2)]
+check("and joins under the chosen one, once", [(s, r["user"]["username"], r["user"]["display_name"], r["user"]["avatar_url"]) for s, r in joined]
+      == [(200, f"pen_{RUN}", f"Pen {RUN}", "")] * 2 and joined[0][1]["user"]["id"] == joined[1][1]["user"]["id"], joined)
+check("others cannot join in their place", anon.call("POST", "/api/auth/google/new", {"name": "Thief"})[0] == 404)
+check("the next person at the same computer cannot use it either", 0 < int(redis("TTL", ticket)) <= 60, redis("TTL", ticket))
+
 # --- writing --------------------------------------------------------------
-s, _ = writer.call("POST", "/api/author/become")
-check("become author", s == 200, s)
-other.call("POST", "/api/author/become")
 s, r = writer.call("GET", "/api/author/novels")
-check("author role works without signing in again", s == 200, (s, r))
+check("everybody may write", s == 200 and r["data"] == [], (s, r))
 genres = anon.call("GET", "/api/genres")[1]["data"]
 check("genres exist and are trilingual", len(genres) >= 19 and all(g["name_si"] and g["name_ta"] for g in genres), len(genres))
 s, r = upload(writer, png(900, 900))
@@ -244,8 +265,8 @@ for period in ("weekly", "monthly", "all"):
 # --- community ------------------------------------------------------------
 s, c1 = reader.call("POST", f"/api/chapters/{ch1['id']}/comments", {"body": "ලස්සනයි!"})
 check("comment", s == 201, (s, c1))
-s, r = writer.call("POST", f"/api/chapters/{ch1['id']}/comments", {"body": "Thank you", "parent_id": c1.get("id")})
-check("reply", s == 201 and r.get("depth") == 1, (s, r))
+s, thanks = writer.call("POST", f"/api/chapters/{ch1['id']}/comments", {"body": "Thank you", "parent_id": c1.get("id")})
+check("reply", s == 201 and thanks.get("depth") == 1, (s, thanks))
 s, r = reader.call("GET", "/api/user/notifications")
 check("commenter hears about the reply", any("reply" in n["type"] for n in r["data"]), r)
 s, r = reader.call("POST", f"/api/chapters/{ch1['id']}/comments", {"body": "x" * 2001})
@@ -258,6 +279,11 @@ check("the writer's comment is marked", r["data"][1]["is_author"], r)
 s, c2 = reader.call("POST", f"/api/chapters/{ch1['id']}/comments", {"body": "Second"})
 s, r = anon.call("GET", f"/api/novels/{slug}/chapters/1")
 check("a chapter says how many comments it has", r["comment_count"] == 2, r["comment_count"])
+order = lambda: [c["body"] for c in anon.call("GET", f"/api/chapters/{ch1['id']}/comments")[1]["data"]]
+newest = order()
+s, answer = writer.call("POST", f"/api/chapters/{ch1['id']}/comments", {"body": "One more thing", "parent_id": thanks["id"]})
+check("the conversation somebody has just written in comes first", newest == ["Second", "", "Thank you"] and order() == ["", "Thank you", "One more thing", "Second"], (newest, order()))
+writer.call("DELETE", f"/api/comments/{answer.get('id')}")
 check("other readers cannot remove comments", other.call("DELETE", f"/api/comments/{c2['id']}")[0] == 403 or
       anon.call("GET", f"/api/chapters/{ch1['id']}/comments")[1]["total"] == 2)
 
@@ -558,6 +584,29 @@ s, r = other.call("POST", f"/api/author/challenges/{challenge['slug']}/enter", {
 check("cannot enter someone else's novel", s == 400, (s, r))
 s, r = anon.call("GET", f"/api/challenges/{challenge['slug']}")
 check("entry is listed", [n["slug"] for n in r["entries"]] == [slug], r)
+
+# Most people begin a text for a challenge and publish it days later.
+piece = {"title": f"For the test {RUN}", "description": "", "language": "si", "novel_type": "poetry", "genre_ids": [], "tags": [],
+         "challenge": challenge["slug"], "id": str(uuid.uuid4())}
+lines = lambda words: {"title": "x", "content_md": "වචනයක් " * words, "id": piece["id"]}
+s, draft = other.call("POST", "/api/author/novels", {**piece, "chapter": {**lines(20), "status": "draft"}})
+entries = lambda: [n["id"] for n in anon.call("GET", f"/api/challenges/{challenge['slug']}")[1]["entries"]]
+works = lambda who: {w["title"]: w["entered"] for w in who.call("GET", f"/api/author/challenges/{challenge['slug']}/works")[1]["data"]}
+check("a draft written for a challenge waits", s == 201 and "entry_refused" not in draft and draft["id"] not in entries() and works(other) == {piece["title"]: True}, (s, draft, works(other)))
+s, r = other.call("GET", f"/api/author/novels/{draft['id']}")
+check("its writer sees what it is for", r["challenge"]["slug"] == challenge["slug"] and r["challenge"]["min_words"] == 50, r["challenge"])
+text = f"/api/author/chapters/{draft['id']}"
+other.call("PUT", text, {"status": "published"})
+short = draft["id"] in entries()
+other.call("PUT", text, {"content_md": lines(60)["content_md"]})
+check("and takes part once it is out and long enough", not short and draft["id"] in entries(), (short, entries()))
+s, r = other.call("POST", "/api/author/novels", {**piece, "id": str(uuid.uuid4()), "language": "en", "chapter": {**lines(60), "id": str(uuid.uuid4()), "status": "published"}})
+check("what does not fit comes out without the challenge", s == 201 and r.get("entry_refused") == "entry_language" and r["id"] not in entries(), (s, r))
+s, no = other.call("POST", f"/api/author/challenges/{challenge['slug']}/enter", {"novel_id": r["id"]})
+check("and says why in a way the site can translate", s == 400 and no["code"] == "entry_language", (s, no))
+for leftover in (draft["id"], r["id"]):
+    other.call("DELETE", f"/api/author/novels/{leftover}")
+check("writers see which of their stories fit", works(writer) == {anon.call("GET", f"/api/novels/{slug}")[1]["novel"]["title"]: True}, works(writer))
 check("no winners while people can still enter", admin.call("PUT", f"/api/admin/challenges/{challenge['id']}/winners", {"novel_ids": [nid]})[0] == 400)
 s, tamil = admin.call("POST", "/api/admin/challenges", {
     "title": f"Tamil {RUN}", "description": "d", "language": "ta", "min_words": 0,
@@ -675,7 +724,7 @@ def left_by_reader():
             [c["body"] for c in comments if c["username"] == f"reader_{RUN}"], [c["body"] for c in comments if c.get("removed")]]
 
 
-check("before", left_by_reader() == [2, 2, [1], 2, ["Second", "Nobody answers this", "When is the next part?"], [""]], left_by_reader())
+check("before", left_by_reader() == [2, 2, [1], 2, ["When is the next part?", "Nobody answers this", "Second"], [""]], left_by_reader())
 opinions = lambda name: [(x["body"], x["novel_slug"]) for x in anon.call("GET", f"/api/users/{name}_{RUN}")[1]["reviews"]]
 check("the page of a reader has reviews in words, not bare stars", (opinions("reader"), opinions("other")) == ([("Read it", slug)], []), (opinions("reader"), opinions("other")))
 s, r = reader.call("POST", "/api/user/delete", {"password": "not this one", "username": f"reader_{RUN}"})

@@ -7,7 +7,7 @@ import { formatNumber } from '@/lib/utils';
 
 // In the order an editor would ask about them. docs/FEATURES.md says what each is for.
 const GROUPS: [string, [string, string][]][] = [
-  ['The site', [['reads', 'Chapters read'], ['reading_days', 'Reading days of people with an account'], ['accounts', 'New accounts'], ['chapters', 'Chapters published'], ['web_novel', 'New novels'], ['short_story', 'New short stories'], ['poetry', 'New poems']]],
+  ['The site', [['reads', 'Chapters read'], ['reading_days', 'Reading days of people with an account'], ['accounts', 'New accounts'], ['press', 'Press a button first, then join or sign in'], ['chapters', 'Chapters published'], ['web_novel', 'New novels'], ['short_story', 'New short stories'], ['poetry', 'New poems']]],
   ['For readers', [
     ['listen', 'Listen to a chapter'], ['phone_notices', 'Turn on notices on a device'], ['story_follows', 'Follow a story'], ['writer_follows', 'Follow a writer'],
     ['saves', 'Save a story'], ['own_lists', 'Make an own list'], ['offline', 'Save for offline'], ['translate', 'Translate a chapter'],

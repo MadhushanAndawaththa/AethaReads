@@ -2,14 +2,19 @@ package repository
 
 import (
 	"context"
-	"crypto/rand"
+	crand "crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
+	"math"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"time"
 
 	"aetha-backend/internal/models"
+	"aetha-backend/internal/phonetic"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -27,19 +32,50 @@ func NewUserRepository(db *sqlx.DB) *UserRepository {
 
 // ===================== User CRUD =====================
 
+// usernameFrom makes the address of somebody's page out of their name, so that nobody has to
+// invent one: නිමල් පෙරේරා becomes nimal_perera. From the second try on it has a number.
+func usernameFrom(name string, try int) string {
+	username := strings.ReplaceAll(phonetic.Address(name, 24), "-", "_")
+	if len(username) < 3 {
+		username = "reader"
+	}
+	if try > 0 {
+		username += "_" + strconv.Itoa(1+rand.IntN(int(math.Pow10(try+2))))
+	}
+	return username
+}
+
+const usernameTries = 6
+
+// openAccount calls open with one username after another until nobody else has it.
+func openAccount(name string, open func(username string) error) error {
+	var err error
+	for try := range usernameTries {
+		err = open(usernameFrom(name, try))
+		var wrong *pq.Error
+		taken := errors.Is(err, sql.ErrNoRows) || errors.As(err, &wrong) && wrong.Constraint == "users_username_key"
+		if !taken {
+			break
+		}
+	}
+	return err
+}
+
+// Upper and lower case make no difference in the address of a page.
+const usernameFree = "NOT EXISTS (SELECT 1 FROM users WHERE LOWER(username) = LOWER($3::varchar))"
+
 func (r *UserRepository) Create(ctx context.Context, req *models.RegisterRequest) (*models.User, error) {
-	id := uuid.New().String()
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, err
 	}
-	hashStr := string(hash)
-
 	user := &models.User{}
-	err = r.db.GetContext(ctx, user, `
-		INSERT INTO users (id, email, username, display_name, password_hash, role)
-		VALUES ($1, $2, $3, $4, $5, 'reader')
-		RETURNING *`, id, req.Email, req.Username, req.Username, hashStr)
+	err = openAccount(req.Name, func(username string) error {
+		return r.db.GetContext(ctx, user, `
+			INSERT INTO users (id, email, username, display_name, password_hash, role)
+			SELECT $1, $2, $3::varchar, $4, $5, 'reader' WHERE `+usernameFree+`
+			RETURNING *`, uuid.New().String(), req.Email, username, req.Name, string(hash))
+	})
 	return user, err
 }
 
@@ -206,71 +242,66 @@ func (r *UserRepository) SetAvatar(ctx context.Context, userID, avatarURL string
 
 // ===================== OAuth Accounts =====================
 
-func (r *UserRepository) FindOrCreateOAuth(ctx context.Context, provider, providerID, email, displayName, avatarURL string) (*models.User, error) {
-	// Check if OAuth account exists
+// FindOAuth returns the account of somebody whom Google, for example, has recognised. An
+// account with the same address is theirs too. IsNotFound(err) means that they are new.
+func (r *UserRepository) FindOAuth(ctx context.Context, provider, providerID, email string) (*models.User, error) {
 	var userID string
 	err := r.db.GetContext(ctx, &userID,
-		"SELECT user_id FROM oauth_accounts WHERE provider = $1 AND provider_id = $2",
-		provider, providerID)
-
+		"SELECT user_id FROM oauth_accounts WHERE provider = $1 AND provider_id = $2", provider, providerID)
 	if err == nil {
-		// Existing OAuth account, fetch user
 		return r.GetByID(ctx, userID)
 	}
+	if !IsNotFound(err) {
+		return nil, err
+	}
 
-	// Check if a user with this email already exists (link accounts)
 	existing, err := r.GetByEmail(ctx, email)
-	if err == nil {
-		// Link the OAuth account to existing user
-		oauthID := uuid.New().String()
-		_, err = r.db.ExecContext(ctx,
-			"INSERT INTO oauth_accounts (id, user_id, provider, provider_id, email) VALUES ($1, $2, $3, $4, $5)",
-			oauthID, existing.ID, provider, providerID, email)
-		if err != nil {
+	if err != nil {
+		return nil, err
+	}
+	if _, err := r.db.ExecContext(ctx,
+		"INSERT INTO oauth_accounts (id, user_id, provider, provider_id, email) VALUES ($1, $2, $3, $4, $5)",
+		uuid.New().String(), existing.ID, provider, providerID, email); err != nil {
+		return nil, err
+	}
+	if !existing.EmailVerified {
+		// Nobody proved they own this address before now, so whoever set the
+		// password may not be its owner: drop the password and old sessions.
+		if _, err := r.db.ExecContext(ctx, `
+			UPDATE users SET password_hash = NULL, email_verified = TRUE, email_verified_at = NOW(), updated_at = NOW()
+			WHERE id = $1`, existing.ID); err != nil {
 			return nil, err
 		}
-		if !existing.EmailVerified {
-			// Nobody proved they own this address before now, so whoever set the
-			// password may not be its owner: drop the password and old sessions.
-			if _, err := r.db.ExecContext(ctx, `
-				UPDATE users SET password_hash = NULL, email_verified = TRUE, email_verified_at = NOW(), updated_at = NOW()
-				WHERE id = $1`, existing.ID); err != nil {
-				return nil, err
-			}
-			if err := r.RevokeAllRefreshTokens(ctx, existing.ID); err != nil {
-				return nil, err
-			}
+		if err := r.RevokeAllRefreshTokens(ctx, existing.ID); err != nil {
+			return nil, err
 		}
-		return r.GetByID(ctx, existing.ID)
 	}
+	return r.GetByID(ctx, existing.ID)
+}
 
-	// New user + OAuth account in transaction
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	id := uuid.New().String()
-	username := "user_" + id[:8]
+// CreateOAuth opens an account that needs no password.
+func (r *UserRepository) CreateOAuth(ctx context.Context, provider, providerID, email, name string) (*models.User, error) {
 	user := &models.User{}
-	err = tx.GetContext(ctx, user, `
-		INSERT INTO users (id, email, username, display_name, avatar_url, role, email_verified, email_verified_at)
-		VALUES ($1, $2, $3, $4, $5, 'reader', TRUE, NOW())
-		RETURNING *`, id, email, username, displayName, avatarURL)
-	if err != nil {
-		return nil, err
-	}
-
-	oauthID := uuid.New().String()
-	_, err = tx.ExecContext(ctx,
-		"INSERT INTO oauth_accounts (id, user_id, provider, provider_id, email) VALUES ($1, $2, $3, $4, $5)",
-		oauthID, user.ID, provider, providerID, email)
-	if err != nil {
-		return nil, err
-	}
-
-	return user, tx.Commit()
+	err := openAccount(name, func(username string) error {
+		tx, err := r.db.BeginTxx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := tx.GetContext(ctx, user, `
+			INSERT INTO users (id, email, username, display_name, role, email_verified, email_verified_at)
+			SELECT $1, $2, $3::varchar, $4, 'reader', TRUE, NOW() WHERE `+usernameFree+`
+			RETURNING *`, uuid.New().String(), email, username, name); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO oauth_accounts (id, user_id, provider, provider_id, email) VALUES ($1, $2, $3, $4, $5)",
+			uuid.New().String(), user.ID, provider, providerID, email); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+	return user, err
 }
 
 // ===================== Refresh Tokens =====================
@@ -278,7 +309,7 @@ func (r *UserRepository) FindOrCreateOAuth(ctx context.Context, provider, provid
 func (r *UserRepository) CreateRefreshToken(ctx context.Context, userID string, expiry time.Duration) (string, error) {
 	// Generate a random token
 	rawBytes := make([]byte, 32)
-	if _, err := rand.Read(rawBytes); err != nil {
+	if _, err := crand.Read(rawBytes); err != nil {
 		return "", err
 	}
 	rawToken := hex.EncodeToString(rawBytes)
@@ -337,7 +368,7 @@ func (r *UserRepository) RevokeAllRefreshTokens(ctx context.Context, userID stri
 // or the one that is to take its place. Links to other addresses stop working.
 func (r *UserRepository) CreateEmailVerificationToken(ctx context.Context, userID, email string, expiry time.Duration) (string, error) {
 	rawBytes := make([]byte, 32)
-	if _, err := rand.Read(rawBytes); err != nil {
+	if _, err := crand.Read(rawBytes); err != nil {
 		return "", err
 	}
 	rawToken := hex.EncodeToString(rawBytes)

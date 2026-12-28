@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"aetha-backend/internal/content"
+	"aetha-backend/internal/phonetic"
 	"aetha-backend/internal/repository"
 
 	"github.com/google/uuid"
-	"github.com/gosimple/slug"
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"golang.org/x/crypto/bcrypt"
@@ -87,7 +87,7 @@ func seedDemo(tx *sqlx.Tx) error {
 		if len(work.Chapters) == 1 {
 			first = latest
 		}
-		novelSlug := slug.Make(work.Title) + "-" + novelID[:6]
+		novelSlug := phonetic.Address(work.Title, 60) + "-" + novelID[:6]
 		byTitle[work.Title] = novelID
 		if _, err := tx.Exec(`INSERT INTO novels (id, title, slug, author, author_id, description, status, language, novel_type, tags, featured, views, year, first_published_at)
 			VALUES ($1, $2, $3, 'Aetha Demo Writer', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,

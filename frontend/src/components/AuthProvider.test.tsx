@@ -40,7 +40,7 @@ describe('who is here', () => {
     me.mockRejectedValue(new ApiError('expired', 401));
     const { result } = renderHook(useAuth, { wrapper });
     await waitFor(() => expect(result.current).toMatchObject({ user: null, loading: false, unsure: false }));
-    expect(localStorage.getItem('aetha-session')).toBeNull();
+    expect(localStorage.getItem('aetha-session')).toBe('0');
   });
 
   it('stays the same when signing out fails, and leaves nothing behind when it works', async () => {
@@ -74,7 +74,7 @@ describe('who is here', () => {
     gone.mockResolvedValue({ message: 'bye' });
     await act(() => result.current.deleteAccount({ password: 'right' }));
     expect(result.current).toMatchObject({ user: null, left: true });
-    expect(localStorage.getItem('aetha-session')).toBeNull();
+    expect(localStorage.getItem('aetha-session')).toBe('0');
     expect(readLocalProgress()).toHaveLength(0);
   });
 });

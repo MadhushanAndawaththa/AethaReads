@@ -29,6 +29,7 @@ type AuthorHandler struct {
 	feedbackRepo  *repository.FeedbackRepository
 	libraryRepo   *repository.LibraryRepository
 	communityRepo *repository.CommunityRepository
+	challengeRepo *repository.ChallengeRepository
 	cache         *cache.CacheService
 	uploadDir     string
 	verifyEmail   bool
@@ -61,8 +62,8 @@ func validateNovelText(title, description string) error {
 
 var markdownNoisePattern = regexp.MustCompile(`[>#*_~\-\[\]\(\)!\x60]`)
 
-func NewAuthorHandler(ar *repository.AuthorRepository, nr *repository.NovelRepository, ur *repository.UserRepository, fr *repository.FeedbackRepository, lr *repository.LibraryRepository, cr *repository.CommunityRepository, cs *cache.CacheService, uploadDir string, verifyEmail bool) *AuthorHandler {
-	return &AuthorHandler{authorRepo: ar, novelRepo: nr, userRepo: ur, feedbackRepo: fr, libraryRepo: lr, communityRepo: cr, cache: cs, uploadDir: uploadDir, verifyEmail: verifyEmail}
+func NewAuthorHandler(ar *repository.AuthorRepository, nr *repository.NovelRepository, ur *repository.UserRepository, fr *repository.FeedbackRepository, lr *repository.LibraryRepository, cr *repository.CommunityRepository, chr *repository.ChallengeRepository, cs *cache.CacheService, uploadDir string, verifyEmail bool) *AuthorHandler {
+	return &AuthorHandler{authorRepo: ar, novelRepo: nr, userRepo: ur, feedbackRepo: fr, libraryRepo: lr, communityRepo: cr, challengeRepo: chr, cache: cs, uploadDir: uploadDir, verifyEmail: verifyEmail}
 }
 
 // Reading a large picture and writing a long story as a Word file take up to a hundred
@@ -242,7 +243,7 @@ func (h *AuthorHandler) CreateNovel(c *fiber.Ctx) error {
 		}
 	}
 
-	// Ensure user is an author (auto-promote)
+	// Whoever writes is a writer. From now on the site leads them to their own works.
 	user, err := h.userRepo.GetByID(c.Context(), userID)
 	if err != nil {
 		return middleware.AccountError(c, err)
@@ -262,9 +263,30 @@ func (h *AuthorHandler) CreateNovel(c *fiber.Ctx) error {
 			return refused(c, err)
 		}
 	}
+	if req.Challenge != "" {
+		created.EntryRefused = h.enterChallenge(c.Context(), req.Challenge, created.ID, userID)
+	}
 
 	h.invalidateNovel(c.Context(), created.ID, created.Slug)
 	return c.Status(201).JSON(created)
+}
+
+// enterChallenge takes a new story into the challenge it was written for. If that is not
+// possible it gives the code of the reason, and the story is there all the same.
+func (h *AuthorHandler) enterChallenge(ctx context.Context, slug, novelID, userID string) string {
+	challenge, err := h.challengeRepo.GetBySlug(ctx, slug)
+	if err == nil {
+		err = h.challengeRepo.Enter(ctx, challenge, novelID, userID)
+	}
+	if err == nil {
+		return ""
+	}
+	var reason repository.Refusal
+	if errors.As(err, &reason) && refusalCodes[reason] != "" {
+		return refusalCodes[reason]
+	}
+	log.Printf("entering %s in %s failed: %v", novelID, slug, err)
+	return refusalCodes[repository.EntryClosed]
 }
 
 // PUT /api/author/novels/:id — update a novel
@@ -348,7 +370,11 @@ func (h *AuthorHandler) GetMyNovel(c *fiber.Ctx) error {
 		return missing(c, err, "Novel")
 	}
 
-	return c.JSON(fiber.Map{"novel": novel, "pending_corrections": h.feedbackRepo.CountCorrections(c.Context(), novelID)})
+	challenge, err := h.challengeRepo.OpenFor(c.Context(), novelID)
+	if err != nil {
+		return refused(c, err)
+	}
+	return c.JSON(fiber.Map{"novel": novel, "pending_corrections": h.feedbackRepo.CountCorrections(c.Context(), novelID), "challenge": challenge})
 }
 
 // GET /api/author/novels/:id/stats — who is reading, and where they stop
@@ -570,23 +596,6 @@ func (h *AuthorHandler) GetStats(c *fiber.Ctx) error {
 	return c.JSON(stats)
 }
 
-// POST /api/author/become — upgrade to author role
-func (h *AuthorHandler) BecomeAuthor(c *fiber.Ctx) error {
-	userID := middleware.GetUserID(c)
-	user, err := h.userRepo.GetByID(c.Context(), userID)
-	if err != nil {
-		return middleware.AccountError(c, err)
-	}
-	if user.Role != "reader" {
-		return c.JSON(fiber.Map{"message": "Already an author", "role": user.Role})
-	}
-
-	_ = h.userRepo.UpdateRole(c.Context(), userID, "author")
-	_, _ = h.userRepo.CreateAuthorProfile(c.Context(), userID)
-
-	return c.JSON(fiber.Map{"message": "Upgraded to author", "role": "author"})
-}
-
 // GET /api/user/profile — current user profile and author settings
 func (h *AuthorHandler) GetMyProfile(c *fiber.Ctx) error {
 	userID := middleware.GetUserID(c)
@@ -681,8 +690,8 @@ func validateProfile(req *models.UpdateUserProfileRequest) error {
 		return nil
 	}
 	if req.DisplayName != nil {
-		if n := len([]rune(strings.TrimSpace(*req.DisplayName))); n < 1 || n > 60 {
-			return fmt.Errorf("display name must be 1 to 60 characters")
+		if *req.DisplayName = readName(*req.DisplayName); *req.DisplayName == "" {
+			return fmt.Errorf("a name has 1 to 60 letters")
 		}
 	}
 	if req.Bio != nil && len([]rune(*req.Bio)) > 1000 {

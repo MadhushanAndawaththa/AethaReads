@@ -42,13 +42,13 @@ func TestReaderLanguage(t *testing.T) {
 }
 
 // A slip in one translation would send people a message without its link.
-func TestEveryMailHasNamesAndLink(t *testing.T) {
+func TestEveryMailHasItsLink(t *testing.T) {
 	for kind, mails := range map[string]map[string]mailText{
 		"verify": verifyMail, "reset": resetMail, "new address": newEmailMail, "old address": oldEmailMail,
 	} {
 		for _, language := range []string{"en", "si", "ta"} {
-			subject, body := mails[language].fill("nimali_w", "https://aetha.lk/x?token=1", "කතා")
-			if !strings.Contains(subject, "කතා") || !strings.Contains(body, "nimali_w") ||
+			subject, body := mails[language].fill("https://aetha.lk/x?token=1", "කතා")
+			if !strings.Contains(subject, "කතා") ||
 				!strings.Contains(body, "\n\nhttps://aetha.lk/x?token=1\n\n") || strings.Contains(subject+body, "%") {
 				t.Errorf("%s mail in %q is wrong: %q\n%s", kind, language, subject, body)
 			}

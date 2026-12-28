@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/lib/api';
 import type { User } from '@/lib/types';
@@ -17,7 +17,7 @@ it('confirms the address, also on a device where nobody is signed in', async () 
   vi.spyOn(api, 'verifyEmail').mockResolvedValue({ message: 'ok' });
   render(<VerifyEmailPage />);
   expect(await screen.findByText(/^Your email is confirmed/)).toBeInTheDocument();
-  expect(refreshUser).toHaveBeenCalled();
+  await waitFor(() => expect(refreshUser).toHaveBeenCalled());
 });
 
 it('offers a new link when an account still waits for its first one', async () => {

@@ -86,6 +86,15 @@ export interface ChallengeEntry extends Novel {
   place: number | null;
 }
 
+/** A story of the writer who looks at a challenge: it is entered, or it could be. */
+export interface ChallengeWork {
+  id: string;
+  title: string;
+  chapter_count: number;
+  word_count: number;
+  entered: boolean;
+}
+
 export interface Award {
   challenge_title: string;
   challenge_slug: string;
@@ -102,6 +111,14 @@ export interface NovelWithGenres extends Novel {
   genres: Genre[];
   warnings: ContentWarning[];
   awards?: Award[];
+}
+
+/** A work as its writer sees it. */
+export interface MyNovel {
+  novel: NovelWithGenres;
+  pending_corrections: number;
+  /** The running challenge that it is entered in. */
+  challenge: Challenge | null;
 }
 
 export interface AuthorProfileSettings {

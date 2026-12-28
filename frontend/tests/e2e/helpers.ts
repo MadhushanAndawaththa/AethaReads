@@ -3,18 +3,25 @@ import { expect, type Browser, type Page } from '@playwright/test';
 // Accounts that docker-compose.yml creates through SEED_DEMO.
 export const ADMIN = { email: 'admin@aetha.local', password: 'aetha-demo-password' };
 
+/** Somebody new. The site makes the username, which is the address of the profile, out of the name. */
 export function createUser(prefix: string) {
   const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
-  return { email: `${prefix}-${stamp}@example.test`, username: `${prefix}_${stamp}`, password: 'Password123!' };
+  return { email: `${prefix}-${stamp}@example.test`, name: `${prefix} ${stamp}`, username: `${prefix}_${stamp}`, password: 'Password123!' };
+}
+
+/** Fills in the form for a new account, wherever somebody has come to it from. */
+export async function join(page: Page, prefix: string) {
+  const user = createUser(prefix);
+  await page.getByLabel('Email').fill(user.email);
+  await page.getByLabel('Your name, in any language').fill(user.name);
+  await page.getByLabel('Password', { exact: true }).fill(user.password);
+  await page.getByRole('button', { name: 'Create account' }).click();
+  return user;
 }
 
 export async function register(page: Page, prefix: string, next = '/') {
-  const user = createUser(prefix);
   await page.goto(`/auth/register?next=${encodeURIComponent(next)}`);
-  await page.getByLabel('Email').fill(user.email);
-  await page.getByLabel('Username').fill(user.username);
-  await page.getByLabel('Password').fill(user.password);
-  await page.getByRole('button', { name: 'Create account' }).click();
+  const user = await join(page, prefix);
   await expect(page).toHaveURL((url) => url.pathname === next);
   return user;
 }
@@ -22,7 +29,7 @@ export async function register(page: Page, prefix: string, next = '/') {
 export async function signIn(page: Page, { email, password }: { email: string; password: string }, next = '/') {
   await page.goto(`/auth/login?next=${encodeURIComponent(next)}`);
   await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Password').fill(password);
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.locator('form').getByRole('button', { name: 'Sign in' }).click();
   await expect(page).toHaveURL((url) => url.pathname === next);
 }
@@ -54,7 +61,6 @@ export async function publishStory(page: Page, { title, chapters, language = 'en
   const call = await caller(page);
   const first = async (path: string, slug?: string) => (await (await page.request.get(path)).json()).data.find((item: { slug: string }) => !slug || item.slug === slug).id;
 
-  await call('post', '/api/author/become', {});
   const novel = await call('post', '/api/author/novels', {
     title, language, description: 'Written by an automated test.', status: 'ongoing', novel_type: 'short_story', tags: [],
     genre_ids: [await first('/api/genres')], warning_ids: adult ? [await first('/api/content-warnings', 'sexual-content')] : [],

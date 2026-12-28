@@ -74,11 +74,12 @@ export function GenreField(field: Field<string[]>) {
   return <Chips {...field} label={t('genre')} load={api.getGenres} name={(genre) => genreName(genre, locale)} />;
 }
 
-export function WarningField(field: Field<string[]>) {
+/** A question, because nobody answers a heading. */
+export function WarningField({ forChallenge = false, ...field }: Field<string[]> & { forChallenge?: boolean }) {
   const { t, locale } = useI18n();
   return (
-    <Chips {...field} label={t('contentWarnings')} load={api.getContentWarnings} name={(warning) => warningName(warning, locale)}
-      note={(chosen) => chosen.some(({ slug }) => slug === 'sexual-content') && <p role="status" className="mt-2 text-sm text-[var(--text-secondary)]">{t('adultWriterHint')}</p>} />
+    <Chips {...field} label={t('warningsAsk')} load={api.getContentWarnings} name={(warning) => warningName(warning, locale)}
+      note={(chosen) => chosen.some(({ slug }) => slug === 'sexual-content') && <p role="status" className="mt-2 text-sm text-[var(--text-secondary)]">{t('adultWriterHint')} {forChallenge && t('entryAdult')}</p>} />
   );
 }
 

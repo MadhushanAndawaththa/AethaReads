@@ -1,6 +1,7 @@
 'use client';
 
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
 import { useI18n } from './I18nProvider';
 
@@ -13,7 +14,8 @@ interface Props {
 /**
  * A window over the page: a sheet at the bottom of a phone, a box in the middle of a
  * larger screen. The browser's own <dialog> keeps the keyboard inside it, closes it
- * with Escape and gives the focus back afterwards.
+ * with Escape and gives the focus back afterwards. It stands outside of what opened it,
+ * which may be a menu that closes meanwhile.
  */
 export function Dialog({ title, onClose, children }: Props) {
   const { t } = useI18n();
@@ -30,7 +32,7 @@ export function Dialog({ title, onClose, children }: Props) {
     return () => dialog.close();
   }, []);
 
-  return (
+  return createPortal(
     <dialog
       ref={ref}
       tabIndex={-1}
@@ -48,6 +50,7 @@ export function Dialog({ title, onClose, children }: Props) {
         </div>
         {children}
       </div>
-    </dialog>
+    </dialog>,
+    document.body,
   );
 }

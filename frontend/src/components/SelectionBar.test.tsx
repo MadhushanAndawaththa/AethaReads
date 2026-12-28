@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSelection, SelectionBar } from './SelectionBar';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/' }));
-vi.mock('./AuthProvider', () => ({ useAuth: () => ({ whoIsHere: async () => null }) }));
+vi.mock('./AuthProvider', () => ({ useAuth: () => ({ user: null, whoIsHere: async () => null }) }));
 
 let root: HTMLElement;
 beforeEach(() => {

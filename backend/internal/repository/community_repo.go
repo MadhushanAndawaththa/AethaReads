@@ -128,8 +128,11 @@ func (r *CommunityRepository) GetCommentsByChapter(ctx context.Context, chapterI
 		"SELECT COUNT(*) FROM comments WHERE chapter_id = $1 AND deleted_at IS NULL AND hidden = FALSE", chapterID); err != nil {
 		return nil, err
 	}
-	if err := r.db.SelectContext(ctx, &result.Comments,
-		commentSelect+" WHERE "+commentShown+" ORDER BY c.path ASC LIMIT $2 OFFSET $3", chapterID, perPage, (page-1)*perPage); err != nil {
+	// The conversation somebody has just written in comes first, so that a notice about a
+	// comment leads to it. Within a conversation, one thing follows the other.
+	if err := r.db.SelectContext(ctx, &result.Comments, commentSelect+" WHERE "+commentShown+`
+		ORDER BY MAX(c.created_at) OVER (PARTITION BY SPLIT_PART(c.path, '.', 1)) DESC, c.path
+		LIMIT $2 OFFSET $3`, chapterID, perPage, (page-1)*perPage); err != nil {
 		return nil, err
 	}
 	for i := range result.Comments {

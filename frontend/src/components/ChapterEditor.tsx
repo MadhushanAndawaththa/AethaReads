@@ -1,13 +1,14 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/lib/api';
-import { MAX_CHAPTER_LETTERS } from '@/lib/chapterEditorialValidation';
+import { MAX_CHAPTER_LETTERS, type ChapterPublicationStatus } from '@/lib/chapterEditorialValidation';
 import { formatTime } from '@/lib/dates';
 import { readDocx, readOldFontPaste, type Imported } from '@/lib/docx';
 import { errorText } from '@/lib/errors';
 import { convertFinishedWord, singlishToSinhala } from '@/lib/singlish';
-import type { Chapter, NovelLanguage } from '@/lib/types';
+import type { Chapter, Novel } from '@/lib/types';
 import { readingTime, toLocalInput } from '@/lib/utils';
 import { Icon } from './Icon';
 import { useI18n } from './I18nProvider';
@@ -27,29 +28,56 @@ export const markWords = (text: string, sign: string) =>
 
 const wantsSinglish = () => { try { return localStorage.getItem(SINGLISH_KEY) === '1'; } catch { return false; } };
 
+/** Whether words typed in English letters turn into Sinhala. A device remembers the last answer. */
+export function useSinglish() {
+  const [on, setOn] = useState(wantsSinglish);
+  const turn = (next: boolean) => {
+    setOn(next);
+    try { localStorage.setItem(SINGLISH_KEY, next ? '1' : '0'); } catch {}
+  };
+  return [on, turn] as const;
+}
+
 interface Kind {
-  /** Language of the text. */
-  language: NovelLanguage;
   /** This text is the whole work, and not a chapter of it. */
   whole?: boolean;
   verse?: boolean;
 }
 
-interface ChapterEditorProps extends Kind {
-  novelId: string;
-  chapter?: Chapter;
-  /** Called when a new chapter has arrived on the site. */
-  onCreated?: () => void;
+/**
+ * Where a writer is after saving. A text that has just come out opens as its readers see it,
+ * ready to be shared. A draft stays under the hands of its writer. Its address then leads to
+ * it (see useSavedDraft), because opened again this page would be an empty one.
+ */
+export function useAfterSaving() {
+  const router = useRouter();
+  return (slug: string, { id, novel_id: novelId, chapter_number: number, status }: Chapter, was?: ChapterPublicationStatus): boolean => {
+    if (status === 'draft' || was === 'published') {
+      if (was) return false;
+      const address = new URL(window.location.href);
+      address.searchParams.set('draft', id);
+      window.history.replaceState(null, '', address);
+      return false;
+    }
+    router.replace(status === 'published' ? `/novel/${slug}/${number}` : `/dashboard/novel/${novelId}`);
+    return true;
+  };
 }
 
 /** Mounted with a `key` for each chapter, and only in the browser. */
-export function ChapterEditor({ novelId, chapter, onCreated, ...kind }: ChapterEditorProps) {
-  const draft = useChapterDraft({ name: `new-${novelId}`, chapter, create: (id, body) => api.createChapter(novelId, id, body), onCreated });
-  return <TextEditor {...kind} draft={draft} due={chapter?.status === 'scheduled' ? chapter.published_at : undefined} />;
+export function ChapterEditor({ novel, chapter }: { novel: Pick<Novel, 'id' | 'slug' | 'language' | 'novel_type'>; chapter?: Chapter }) {
+  const helper = useSinglish();
+  const after = useAfterSaving();
+  const draft = useChapterDraft({
+    name: `new-${novel.id}`, chapter, create: (id, body) => api.createChapter(novel.id, id, body), onSaved: (saved, was) => after(novel.slug, saved, was),
+  });
+  return <TextEditor verse={novel.novel_type === 'poetry'} draft={draft} helper={novel.language === 'si' || novel.language === 'bilingual' ? helper : undefined} due={chapter?.status === 'scheduled' ? chapter.published_at : undefined} />;
 }
 
 interface TextEditorProps extends Kind {
   draft: ChapterDraft;
+  /** The switch from `useSinglish`, where the text may be in Sinhala. */
+  helper?: ReturnType<typeof useSinglish>;
   /** When a scheduled text comes out. */
   due?: string;
   /** Further fields: before the title, after the text, and those that few people need. */
@@ -58,7 +86,7 @@ interface TextEditorProps extends Kind {
   details?: ReactNode;
 }
 
-export function TextEditor({ draft, language, whole = false, verse = false, due, above, children, details }: TextEditorProps) {
+export function TextEditor({ draft, helper, whole = false, verse = false, due, above, children, details }: TextEditorProps) {
   const { t } = useI18n();
   const { toast } = useToast();
   const { text, write, dirty, busy, error, setError, savedAt, restored, rival, status, save, discard, swap, choose } = draft;
@@ -67,7 +95,6 @@ export function TextEditor({ draft, language, whole = false, verse = false, due,
   const [publishAt, setPublishAt] = useState(due ? toLocalInput(new Date(due)) : '');
   const [wantsTime, setWantsTime] = useState(status === 'scheduled');
   const [preview, setPreview] = useState<string | null>(null);
-  const [helper, setHelper] = useState(wantsSinglish);
   const [oldFont, setOldFont] = useState('');
   const [hadNote] = useState(note !== '');
   const areaRef = useRef<HTMLTextAreaElement>(null);
@@ -75,8 +102,7 @@ export function TextEditor({ draft, language, whole = false, verse = false, due,
   const versionsRef = useRef<HTMLDivElement>(null);
 
   const longestTitle = whole ? 200 : 300;
-  const mayBeSinhala = language === 'si' || language === 'bilingual';
-  const singlish = helper && mayBeSinhala;
+  const singlish = !!helper?.[0];
   const scheduling = wantsTime && status !== 'published';
 
   const submit = async (wanted: 'draft' | 'published' | 'scheduled') => {
@@ -220,6 +246,20 @@ export function TextEditor({ draft, language, whole = false, verse = false, due,
       )}
 
       {above}
+      {/* Before the first field: who has no Sinhala keyboard needs it from the first letter on. */}
+      {helper && (
+        <div className="mb-4 text-sm">
+          <label className="flex min-h-11 items-center gap-2 font-semibold">
+            <input type="checkbox" checked={singlish} onChange={(event) => helper[1](event.target.checked)} className="h-5 w-5 shrink-0 accent-brand-600" />
+            {t('singlish')}
+          </label>
+          {singlish && (
+            <p className="text-[var(--text-muted)]">
+              {t('singlishHelp')} <span className="text-[var(--text-secondary)]">a අ · aa ආ · ae ඇ · th ත · t ට · dh ද · d ඩ · N ණ · L ළ · sh ශ · Sh ෂ · x ං · zdh ඳ · zg ඟ · B ඹ · f ෆ</span>
+            </p>
+          )}
+        </div>
+      )}
       <label className="mb-4 block">
         <span className="field-label">{t(whole ? 'title' : 'chapterTitle')}</span>
         <input {...typing('title')} maxLength={longestTitle} required className="field font-display text-xl font-bold"
@@ -261,26 +301,9 @@ export function TextEditor({ draft, language, whole = false, verse = false, due,
 
       {oldFont && <p role="status" className="mt-3 rounded-md border border-emerald-600/40 bg-emerald-600/10 px-4 py-3 text-sm">{t('oldFontConverted', { font: oldFont })}</p>}
 
-      <div className="my-4 text-sm">
-        {mayBeSinhala && (
-          <label className="flex items-center gap-2 font-semibold">
-            <input type="checkbox" checked={singlish} onChange={(event) => {
-              setHelper(event.target.checked);
-              try { localStorage.setItem(SINGLISH_KEY, event.target.checked ? '1' : '0'); } catch {}
-            }} className="h-5 w-5 accent-brand-600" />
-            {t('singlish')}
-          </label>
-        )}
-        {singlish && (
-          <p className="mt-2 text-[var(--text-muted)]">
-            {t('singlishHelp')} <span className="text-[var(--text-secondary)]">a අ · aa ආ · ae ඇ · th ත · t ට · dh ද · d ඩ · N ණ · L ළ · sh ශ · Sh ෂ · x ං · zdh ඳ · zg ඟ · B ඹ · f ෆ</span>
-          </p>
-        )}
-      </div>
+      {children && <div className="mt-4">{children}</div>}
 
-      {children}
-
-      <details open={hadNote} className="mb-5">
+      <details open={hadNote} className="mb-5 mt-4">
         <summary className="cursor-pointer py-2 text-sm font-semibold">{t(details ? 'moreDetails' : 'addNote')}</summary>
         <div className="mt-1 space-y-5">
           {details}

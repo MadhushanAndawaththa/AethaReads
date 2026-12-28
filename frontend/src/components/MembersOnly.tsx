@@ -17,7 +17,7 @@ export function MembersOnly({ children }: { children: (user: User) => ReactNode 
   const visitor = !loading && !unsure && !user;
 
   useEffect(() => {
-    if (visitor) router.replace(left ? '/' : `/auth/login?next=${encodeURIComponent(pathname)}`);
+    if (visitor) router.replace(left ? '/' : `/auth/login?next=${encodeURIComponent(pathname + window.location.search + window.location.hash)}`);
   }, [visitor, left, router, pathname]);
 
   if (user) return children(user);

@@ -1,7 +1,7 @@
 import { createServer, request as forward } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test, type Page } from '@playwright/test';
-import { demoStory, newVisitor, publishStory, register, signIn } from './helpers';
+import { demoStory, join, newVisitor, publishStory, register, signIn } from './helpers';
 
 /** The site has heard that the reader is in this chapter. */
 const placeSaved = (page: Page, chapter: number) => page.waitForResponse((response) => {
@@ -56,6 +56,42 @@ test('a reader follows, reads, rates and comments, and finds the story in the li
   await page.goto(`${story}#reviews`);
   await page.getByRole('button', { name: 'Delete' }).click();
   await expect(page.getByText(review)).toHaveCount(0);
+});
+
+test('what a visitor presses is done as soon as they have an account', async ({ page }) => {
+  await register(page, 'writer');
+  const story = await publishStory(page, { title: `The Well ${Date.now()}`, chapters: ['Nobody had drawn water there since the drought.'] });
+  const chapter = `${story.path}/1`;
+  const visitor = await newVisitor(page.context().browser()!);
+
+  // Somebody new is asked to join, and the comment is not lost on the way.
+  await visitor.goto(chapter);
+  await visitor.getByRole('button', { name: /^Comments/ }).click();
+  await visitor.getByPlaceholder('What did you think of it?').fill('I want to know who dug it.');
+  await visitor.getByRole('button', { name: 'Post comment' }).click();
+  await expect(visitor.getByText('You need an account for “Post comment”.')).toBeVisible();
+  const reader = await join(visitor, 'reader');
+  await expect(visitor).toHaveURL(`${chapter}#comments`);
+  await expect(visitor.getByRole('listitem').getByText('I want to know who dug it.')).toBeInViewport();
+  await expect(visitor.getByPlaceholder('What did you think of it?')).toHaveValue('');
+
+  // Somebody who has signed in here before is asked to sign in.
+  await visitor.getByRole('button', { name: 'Follow', exact: true }).waitFor();
+  await visitor.context().clearCookies();
+  await visitor.goto(story.path);
+  await visitor.getByRole('button', { name: 'Follow', exact: true }).click();
+  await expect(visitor.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+  await visitor.getByLabel('Email').fill(reader.email);
+  await visitor.getByLabel('Password', { exact: true }).fill(reader.password);
+  await visitor.locator('form').getByRole('button', { name: 'Sign in' }).click();
+  await expect(visitor.getByRole('button', { name: 'Following' })).toBeVisible();
+  await expect(visitor).toHaveURL(story.path);
+
+  // The writer has no use for a button to follow the own story.
+  await page.goto(story.path);
+  await expect(page.locator('main').getByRole('link', { name: 'Edit' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Follow', exact: true })).toHaveCount(0);
+  await story.remove();
 });
 
 test('a reader finds the line they left again, on another device too', async ({ page, browser }) => {

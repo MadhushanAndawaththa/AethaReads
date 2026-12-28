@@ -27,7 +27,7 @@ interface Props {
   onSubmit: (values: NovelFormValues) => Promise<void>;
 }
 
-/** What there is to say about a work apart from its text. */
+/** What there is to say about a work apart from its text. The title comes first, also on a phone. */
 export function NovelForm({ novel, author, submitLabel, onSubmit }: Props) {
   const { t, locale } = useI18n();
   const [values, field] = useFields({
@@ -69,8 +69,11 @@ export function NovelForm({ novel, author, submitLabel, onSubmit }: Props) {
     </label>
   );
 
+  const tags = <TagsField {...field('tags')} />;
+  const cover = <CoverField title={values.title} author={author} {...field('cover_url')} />;
+
   return (
-    <form onSubmit={submit} className="grid gap-8 md:grid-cols-[minmax(0,1fr)_13rem]">
+    <form onSubmit={submit} className={novel ? 'grid gap-8 md:grid-cols-[minmax(0,1fr)_13rem]' : 'max-w-2xl space-y-5'}>
       <div className="space-y-5">
         <label className="block">
           <span className="field-label">{t('title')}</span>
@@ -85,11 +88,17 @@ export function NovelForm({ novel, author, submitLabel, onSubmit }: Props) {
           </>}
         </div>
         {values.novel_type !== 'poetry' && <GenreField {...field('genre_ids')} />}
-        <TagsField {...field('tags')} />
+        {novel && tags}
         <WarningField {...field('warning_ids')} />
       </div>
 
-      <div className="order-first md:order-none"><CoverField title={values.title} author={author} {...field('cover_url')} /></div>
+      {/* A new novel gets a cover from its title, and its first chapter matters more than the rest. */}
+      {novel ? <div>{cover}</div> : (
+        <details>
+          <summary className="cursor-pointer py-2 text-sm font-semibold">{t('moreDetails')}</summary>
+          <div className="mt-1 space-y-5">{tags}{cover}</div>
+        </details>
+      )}
 
       <div className="md:col-span-2">
         {error && <p role="alert" className="mb-3 rounded-md border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm">{error}</p>}

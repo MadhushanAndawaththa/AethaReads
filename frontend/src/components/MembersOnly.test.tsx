@@ -22,8 +22,9 @@ beforeEach(() => {
 
 it('asks a visitor to sign in, and comes back here afterwards', async () => {
   vi.spyOn(api, 'getMe').mockRejectedValue(new ApiError('expired', 401));
+  window.history.replaceState(null, '', '/dashboard?of=me#corrections');
   await act(async () => { render(page); });
-  expect(replace.mock.calls).toEqual([['/auth/login?next=%2Fdashboard']]);
+  expect(replace.mock.calls).toEqual([['/auth/login?next=%2Fdashboard%3Fof%3Dme%23corrections']]);
 });
 
 it('sends home who signs out here, so that nobody else signs in to this page', async () => {

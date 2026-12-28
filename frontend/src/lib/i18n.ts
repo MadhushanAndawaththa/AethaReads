@@ -345,7 +345,7 @@ export const MESSAGES = define({
   // Settings
   verifyTitle: ['Confirm your email', 'ඔබේ විද්‍යුත් තැපෑල තහවුරු කරන්න', 'உங்கள் மின்னஞ்சலை உறுதிப்படுத்துங்கள்'],
   verifyBody: ['Open the link we sent to {email}. Until then you can read, follow and write, but not publish, comment or rate.', '{email} වෙත යැවූ සබැඳිය විවෘත කරන්න. එතෙක් කියවීමට, අනුගමනයට සහ ලිවීමට හැකියි, නමුත් පළ කිරීමට, අදහස් දැක්වීමට හෝ තරු දීමට නොහැක.', '{email} க்கு அனுப்பிய இணைப்பைத் திறக்கவும். அதுவரை வாசிக்கலாம், பின்தொடரலாம், எழுதலாம்; வெளியிடவோ, கருத்திடவோ, மதிப்பிடவோ முடியாது.'],
-  confirmThen: ['Open the link we sent to {email}, then come back to this page.', '{email} වෙත යැවූ සබැඳිය විවෘත කර, ආපසු මේ පිටුවට එන්න.', '{email} க்கு அனுப்பிய இணைப்பைத் திறந்துவிட்டு, இந்தப் பக்கத்திற்குத் திரும்புங்கள்.'],
+  confirmThen: ['Open the link we sent to {email}, then come back to this page. “{label}” is then done for you.', '{email} වෙත යැවූ සබැඳිය විවෘත කර, ආපසු මේ පිටුවට එන්න. එවිට “{label}” ඉබේම සිදු වේ.', '{email} க்கு அனுப்பிய இணைப்பைத் திறந்துவிட்டு, இந்தப் பக்கத்திற்குத் திரும்புங்கள். பிறகு “{label}” தானாகவே நடக்கும்.'],
   verifyResend: ['Send the email again', 'නැවත එවන්න', 'மீண்டும் அனுப்பு'],
   verifySent: ['Sent. Please check your inbox and spam folder.', 'යැව්වා. Inbox සහ Spam බලන්න.', 'அனுப்பப்பட்டது. Inbox மற்றும் Spam ஐப் பாருங்கள்.'],
   verifyDone: ['Welcome', 'සාදරයෙන් පිළිගනිමු', 'வரவேற்கிறோம்'],
@@ -446,7 +446,7 @@ export const MESSAGES = define({
   versionOther: ['See the other version', 'අනෙක බලන්න', 'மற்றதைப் பார்'],
   versionKeep: ['Keep this one', 'මේක තියාගන්න', 'இதை வைத்துக்கொள்'],
   publishedMeanwhile: ['This was published in the meantime. Press “Save changes” to change it for your readers.', 'මේ අතරේ මෙය පළ වුණා. පාඨකයන්ටත් වෙනස් කිරීමට “වෙනස්කම් සුරකින්න” ඔබන්න.', 'இதற்கிடையில் இது வெளியானது. வாசகர்களுக்கும் மாற்ற “மாற்றங்களைச் சேமி” ஐ அழுத்துங்கள்.'],
-  savedAsDraft: ['Saved as a draft. You can publish it as soon as your email is confirmed.', 'කෙටුම්පතක් ලෙස සුරැකුණා. විද්‍යුත් තැපෑල තහවුරු කළ විගස පළ කළ හැක.', 'வரைவாகச் சேமிக்கப்பட்டது. மின்னஞ்சலை உறுதிப்படுத்தியதும் வெளியிடலாம்.'],
+  savedAsDraft: ['Your text is saved as a draft.', 'ඔබේ පෙළ කෙටුම්පතක් ලෙස සුරැකුණා.', 'உங்கள் உரை வரைவாகச் சேமிக்கப்பட்டது.'],
   draftSaved: ['Saved as a draft. Only you can see it.', 'කෙටුම්පතක් ලෙස සුරැකුණා. එය පෙනෙන්නේ ඔබට පමණයි.', 'வரைவாகச் சேமிக்கப்பட்டது. உங்களுக்கு மட்டுமே தெரியும்.'],
   comesOut: ['It comes out on {date}.', 'පළ වන්නේ: {date}', 'வெளியாகும் நேரம்: {date}'],
   itIsOut: ['It is out!', 'පළ වුණා!', 'வெளியாகிவிட்டது!'],

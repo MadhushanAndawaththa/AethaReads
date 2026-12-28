@@ -18,8 +18,10 @@ const NEXT_KEY = 'aetha-next';
 const rememberNext = (next: string) => { try { sessionStorage.setItem(NEXT_KEY, next); } catch {} };
 export const rememberedNext = () => { try { return safeNext(sessionStorage.getItem(NEXT_KEY)); } catch { return '/'; } };
 
-/** Stays in the field for people who first open the wrong one of the two forms. */
+/** Stays in the field for people who first open the wrong one of the forms, or have forgotten their password. */
 let typed = '';
+export const typedEmail = () => typed;
+export const keepEmail = (email: string) => { typed = email; };
 
 export const errorStyle = 'rounded-md border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm';
 
@@ -116,7 +118,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
       <form method="post" onSubmit={submit} className="space-y-4">
         <label className="block">
           <span className="field-label">{t('email')}</span>
-          <input type="email" name="email" autoComplete="email" required value={email} onChange={(event) => { typed = event.target.value; setEmail(typed); }} className="field" />
+          <input type="email" name="email" autoComplete="email" required value={email} onChange={(event) => { keepEmail(event.target.value); setEmail(event.target.value); }} className="field" />
         </label>
         {joining && <NameField value={name} onText={setName} />}
         <div>

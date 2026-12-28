@@ -3,10 +3,10 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
-import { errorStyle } from '@/components/AuthForm';
+import { errorStyle, keepEmail } from '@/components/AuthForm';
 import { useI18n } from '@/components/I18nProvider';
 import { PasswordField } from '@/components/PasswordField';
-import { heldPress } from '@/lib/account';
+import { signInAndGoOn } from '@/lib/account';
 import { api, ApiError } from '@/lib/api';
 import { errorText } from '@/lib/errors';
 
@@ -24,9 +24,10 @@ function ResetPassword() {
     setBusy(true);
     setError('');
     try {
-      await api.resetPassword(token ?? '', password);
-      // The link opened in a new tab. If somebody was about to follow or comment, that page is next.
-      router.push(`/auth/login?reset=1&next=${encodeURIComponent(heldPress()?.path ?? '/')}`);
+      const { email } = await api.resetPassword(token ?? '', password);
+      // The link opened in a new tab, which knows neither the address nor the way here.
+      keepEmail(email);
+      router.push(signInAndGoOn('reset=1&'));
     } catch (err) {
       if (err instanceof ApiError && err.code === 'link_expired') setExpired(true);
       else setError(errorText(err, t));

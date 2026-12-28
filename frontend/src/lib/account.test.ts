@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { accountPage, dropPress, heldPress, holdPress, maySignedIn, rememberSession } from './account';
+import { accountPage, dropPress, heldPress, holdForLink, holdPress, maySignedIn, rememberSession, renewPress } from './account';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => { vi.useRealTimers(); });
@@ -29,4 +29,20 @@ it('holds one press for half an hour', () => {
   expect(heldPress()).toBeNull();
   localStorage.setItem('aetha-press', '{broken');
   expect(heldPress()).toBeNull();
+});
+
+it('keeps what waits for the link in an email for a day, but does it later only when somebody asks for it', () => {
+  vi.useFakeTimers();
+  const publish = { id: 'publish:c1', label: 'Publish', path: '/dashboard/chapter/c1/edit', confirmed: true };
+  holdForLink(publish);
+  vi.advanceTimersByTime(5 * 3_600_000);
+  expect(heldPress()).toBeNull();
+  expect(heldPress(true)).toMatchObject(publish);
+  renewPress();
+  expect(heldPress()).toMatchObject(publish);
+
+  vi.advanceTimersByTime(25 * 3_600_000);
+  expect(heldPress(true)).toBeNull();
+  renewPress();
+  expect(localStorage).toHaveLength(0);
 });

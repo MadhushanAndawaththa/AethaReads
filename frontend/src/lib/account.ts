@@ -3,6 +3,7 @@
 const SESSION_HINT = 'aetha-session';
 const PRESS = 'aetha-press';
 const PRESS_WAITS_MS = 30 * 60_000;
+const LINK_WORKS_MS = 24 * 60 * 60_000;
 
 const write = (key: string, value: string | null) => {
   try {
@@ -33,17 +34,32 @@ export interface Press {
   confirmed?: boolean;
   /** The page to come back to. */
   path: string;
+  /** What has become of it so far. */
+  note?: string;
 }
 
-/** Kept on the device and not in the tab: the link in the email opens in another one. */
-export const holdPress = (press: Press) => write(PRESS, JSON.stringify({ ...press, at: Date.now() }));
+// Kept on the device and not in the tab: the link in the email opens in another one.
+const hold = (press: Press, ms: number) => write(PRESS, JSON.stringify({ ...press, at: Date.now(), until: Date.now() + ms }));
+export const holdPress = (press: Press) => hold(press, PRESS_WAITS_MS);
+/** For a press that waits for the link in an email. Many people open that in the evening. */
+export const holdForLink = (press: Press) => hold(press, LINK_WORKS_MS);
 export const dropPress = () => write(PRESS, null);
 
-export function heldPress(): Press | null {
+/** Signing in on the way to what somebody was about to do. */
+export const signInAndGoOn = (more = '') => `/auth/login?${more}next=${encodeURIComponent(heldPress()?.path ?? '/')}`;
+
+/** What was pressed in the last half hour. With `late` also what has waited longer for a link: nobody expects that to happen by itself any more. */
+export function heldPress(late = false): Press | null {
   try {
     const press = JSON.parse(localStorage.getItem(PRESS) ?? 'null');
-    if (typeof press?.id === 'string' && Date.now() - press.at < PRESS_WAITS_MS) return press;
+    if (typeof press?.id === 'string' && Date.now() < press.until) return late || Date.now() - press.at < PRESS_WAITS_MS ? press : null;
     if (press) dropPress();
   } catch { /* unreadable is as good as none */ }
   return null;
+}
+
+/** Makes what waits for a link new again, unless another tab has done it in the meantime. */
+export function renewPress() {
+  const press = heldPress(true);
+  if (press) holdForLink(press);
 }

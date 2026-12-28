@@ -157,6 +157,32 @@ test('somebody without an account writes for a challenge, and hears what is miss
   await call('delete', `/api/admin/challenges/${id}`);
 });
 
+test('a poem waits for the link in the email, and then comes out by itself', async ({ page }) => {
+  // As on a server that sends mail, where a new address is not confirmed yet.
+  let confirmed = false;
+  await page.route(/\/api\/auth\/(register|me)$/, async (route) => {
+    const response = await route.fetch();
+    const answer = await response.json();
+    if (answer.user) answer.user.email_verified = confirmed;
+    await route.fulfill({ response, json: answer });
+  });
+  await page.route('**/api/author/**', (route) => (confirmed || !route.request().postData()?.includes('"status":"published"')
+    ? route.fallback() : route.fulfill({ status: 403, json: { error: 'Please confirm your email address before you publish', code: 'confirm_email' } })));
+
+  const { email } = await register(page, 'writer');
+  await page.goto('/dashboard/novel/new?type=poetry');
+  await page.getByLabel('Title', { exact: true }).fill('Waiting');
+  await page.getByRole('textbox', { name: 'Text', exact: true }).fill('The letter is on its way.\nSo is the rain.');
+  await page.getByRole('button', { name: 'Publish', exact: true }).click();
+  await expect(page.getByRole('dialog')).toContainText('Your text is saved as a draft.');
+  await expect(page.getByRole('dialog')).toContainText(email);
+
+  // Opened on a phone, while this page stays in view.
+  confirmed = true;
+  await expect(page.getByText('It is out!')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('heading', { name: 'Waiting' })).toBeVisible();
+});
+
 test('a chapter that two devices have changed waits for the writer to choose', async ({ page, browser }) => {
   const writer = await register(page, 'writer');
   const story = await publishStory(page, { title: `Two Devices ${Date.now()}`, chapters: ['The first version of this chapter.'] });

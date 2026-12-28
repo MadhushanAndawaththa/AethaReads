@@ -7,7 +7,7 @@ import { PieceEditor } from './PieceEditor';
 
 const router = { push: vi.fn(), replace: vi.fn() };
 vi.mock('next/navigation', () => ({ useRouter: () => router }));
-vi.mock('./AccountPress', () => ({ useConfirmFirst: () => () => {} }));
+vi.mock('./AccountPress', () => ({ useConfirmFirst: () => () => {}, useHeldPress: () => {} }));
 
 const user = { id: 'u1', username: 'nimal', display_name: 'Nimal' } as User;
 const POEM = 'වැස්ස එනකොට\nඅම්මා මතක් වෙනවා.\n\nරෙදි වැලේ\nමගේ ඉස්කෝලේ ඇඳුම';

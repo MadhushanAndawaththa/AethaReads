@@ -242,9 +242,9 @@ cd frontend
 npm run test:e2e
 ```
 
-These run against the Docker setup on port 3001. One part opens every page, and measures them on the narrowest phones in Sinhala and Tamil. The other follows whole journeys: joining by way of a button, publishing a story or a poem, writing for a challenge, taking a story down, writing on two devices, choosing a language, reading, coming back on another device, listening, saving, correcting, Word files, stories for adults, phone notices, translation, offline reading, profiles, a new email address and deleting an account. Install the browser once with `npx playwright install chromium`.
+These run against the Docker setup on port 3001. One part opens every page, and measures them on the narrowest phones in Sinhala and Tamil. The other follows whole journeys: joining by way of a button, confirming an address, publishing a story or a poem, writing for a challenge, taking a story down, writing on two devices, choosing a language, reading, coming back on another device, listening, saving, correcting, Word files, stories for adults, phone notices, translation, offline reading, profiles, a new email address and deleting an account. Install the browser once with `npx playwright install chromium`.
 
-One run signs up twenty-one test accounts, and the site accepts 30 sign-ups in five minutes from one address. Wait a few minutes before running everything again.
+One run signs up twenty-two test accounts, and the site accepts 30 sign-ups in five minutes from one address. Wait a few minutes before running everything again.
 
 ### API smoke test
 

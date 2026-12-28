@@ -8,7 +8,7 @@ import { useI18n } from '@/components/I18nProvider';
 import { LoadFailed } from '@/components/LoadFailed';
 import { useLoad } from '@/components/useLoad';
 import { ResendButton } from '@/components/VerifyEmail';
-import { heldPress } from '@/lib/account';
+import { heldPress, renewPress, type Press } from '@/lib/account';
 import { api, ApiError } from '@/lib/api';
 import { errorText } from '@/lib/errors';
 
@@ -25,9 +25,9 @@ function VerifyEmail() {
   const expired = error instanceof ApiError && error.code === 'link_expired';
   const taken = error instanceof ApiError && error.code === 'email_taken';
   useEffect(() => { if (confirmed) refreshUser(); }, [confirmed, refreshUser]);
-  // The page where somebody pressed something that needs a confirmed address, see useAccountPress.
-  const [story, setStory] = useState('');
-  useEffect(() => setStory(heldPress()?.path ?? ''), []);
+  // What somebody pressed that needs a confirmed address, see useHeldPress.
+  const [press, setPress] = useState<Press | null>(null);
+  useEffect(() => setPress(heldPress(true)), []);
 
   // A link that no longer works may have been for another address than the one that counts.
   if (error && (taken || (expired && user?.email_verified))) {
@@ -52,7 +52,7 @@ function VerifyEmail() {
         {done ? t('emailConfirmed') : expired ? t('linkExpired') : t('verifyBody', { email: user?.email ?? t('email') })}
       </p>
       <div className="flex flex-wrap gap-2">
-        {story ? <Link href={story} className={done ? 'btn-primary' : 'btn-secondary'}>{t('goBack')}</Link>
+        {press ? <Link href={press.path} onClick={renewPress} className={done ? 'btn-primary' : 'btn-secondary'}>{done ? press.label : t('goBack')}</Link>
           : done && user && user.role !== 'reader' ? <Link href="/dashboard" className="btn-primary">{t('myStories')}</Link>
           : <Link href="/" className={done ? 'btn-primary' : 'btn-secondary'}>{t('startReading')}</Link>}
         {!done && (user ? <ResendButton /> : expired && <Link href="/auth/login?next=/settings" className="btn-primary">{t('signIn')}</Link>)}

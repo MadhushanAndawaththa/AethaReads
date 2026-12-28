@@ -1,14 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { heldPress } from '@/lib/account';
 import { api, ApiError } from '@/lib/api';
-import type { Chapter, NovelLanguage } from '@/lib/types';
+import type { Chapter, NovelLanguage, User } from '@/lib/types';
+import { ConfirmFirstProvider } from './AccountPress';
 import { ChapterEditor, markWords } from './ChapterEditor';
 
 const router = { push: vi.fn(), replace: vi.fn() };
-const confirmFirst = vi.fn();
+let user: Partial<User> | null = null;
 vi.mock('next/navigation', () => ({ useRouter: () => router }));
-vi.mock('./AccountPress', () => ({ useConfirmFirst: () => confirmFirst }));
+vi.mock('./AuthProvider', () => ({ useAuth: () => ({ user, refreshUser: vi.fn() }) }));
+HTMLDialogElement.prototype.showModal = function open() { this.open = true; };
+HTMLDialogElement.prototype.close = function close() { this.open = false; };
 
 const LONG = 'The last bus to Kandy leaves at nine, and nobody is on it.';
 const V1 = '2026-01-01T08:00:00.000001Z';
@@ -35,7 +39,8 @@ const current = vi.spyOn(api, 'getChapterForEdit');
 beforeEach(() => {
   localStorage.clear();
   Element.prototype.scrollIntoView = vi.fn();
-  [update, create, current, router.replace, confirmFirst].forEach((mock) => mock.mockReset());
+  [update, create, current, router.replace].forEach((mock) => mock.mockReset());
+  user = null;
   window.history.replaceState(null, '', '/dashboard/novel/n1/chapter/new');
 });
 afterEach(() => { vi.useRealTimers(); });
@@ -271,15 +276,27 @@ describe('saving a chapter', () => {
     expect(copyOf('new-n1').sentAs).toBe(create.mock.calls[0][1]);
   });
 
-  it('keeps the chapter as a draft while the email address is not confirmed, and asks for that', async () => {
-    create.mockRejectedValueOnce(new ApiError('confirm first', 403, 'confirm_email')).mockResolvedValueOnce(chapterOf());
-    render(<ChapterEditor novel={novelIn('en')} />);
+  it('keeps the chapter as a draft while the email address is not confirmed, and publishes it as soon as it is', async () => {
+    user = { email: 'nimal@example.test', email_verified: false };
+    create.mockRejectedValueOnce(new ApiError('confirm first', 403, 'confirm_email')).mockImplementation(async (_novel, id) => chapterOf({ id }));
+    update.mockImplementation(async (id) => chapterOf({ id, status: 'published', updated_at: V2 }));
+    const page = () => <ConfirmFirstProvider><ChapterEditor novel={novelIn('en')} /></ConfirmFirstProvider>;
+    const { rerender } = render(page());
     fireEvent.change(title(), { target: { value: 'The bus' } });
     write(LONG);
     press('Publish');
-    await waitFor(() => expect(confirmFirst).toHaveBeenCalled());
+    expect(await screen.findByRole('dialog')).toHaveTextContent(/^Confirm your email ?Your text is saved as a draft\. .*nimal@example\.test.* “Publish” is then done for you\./);
     expect(create.mock.calls.map(([, , body]) => body.status)).toEqual(['published', 'draft']);
     expect(router.replace).not.toHaveBeenCalled();
+    // The email opens another tab, and its button leads to the draft.
+    const [[, id]] = create.mock.calls;
+    expect(heldPress()?.path).toBe(`/dashboard/chapter/${id}/edit`);
+
+    user = { ...user, email_verified: true };
+    rerender(page());
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/novel/the-bus/1'));
+    expect(update.mock.calls).toEqual([[id, V1, expect.objectContaining({ status: 'published', content_md: LONG })]]);
+    expect(heldPress()).toBeNull();
   });
 
   it('leaves the writer in the text after saving a new draft, and sends what follows to the same chapter', async () => {

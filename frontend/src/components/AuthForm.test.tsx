@@ -1,8 +1,10 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { heldPress, holdPress } from '@/lib/account';
 import { api, ApiError } from '@/lib/api';
 import type { AuthResponse, User } from '@/lib/types';
+import ForgotPasswordPage from '@/app/auth/forgot-password/page';
+import ResetPasswordPage from '@/app/auth/reset-password/page';
 import { AuthForm } from './AuthForm';
 import { AuthProvider } from './AuthProvider';
 
@@ -50,6 +52,29 @@ it('lets in who has joined before and gives the right password', async () => {
   await join();
   expect(login).toHaveBeenLastCalledWith('nimal@example.test', 'correct horse 1');
   expect(router.replace).toHaveBeenLastCalledWith('/novel/bus#reviews');
+});
+
+it('does not ask twice for the address of somebody who has forgotten the password, and keeps the way back', async () => {
+  holdPress({ id: 'rate:bus', label: 'Your rating', path: '/novel/bus#reviews' });
+  await form();
+  type('Email', 'nimal@example.test');
+  cleanup();
+  render(<ForgotPasswordPage />);
+  expect(screen.getByLabelText('Email')).toHaveValue('nimal@example.test');
+  expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/auth/login?next=%2Fnovel%2Fbus%23reviews');
+});
+
+it('leaves only the new password to type after choosing one', async () => {
+  vi.spyOn(api, 'resetPassword').mockResolvedValue({ message: 'ok', email: 'kamala@example.test' });
+  holdPress({ id: 'rate:bus', label: 'Your rating', path: '/novel/bus#reviews' });
+  query = 'token=abc';
+  render(<ResetPasswordPage />);
+  type('New password', 'correct horse 2');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Change password' })); });
+  expect(router.push).toHaveBeenCalledWith('/auth/login?reset=1&next=%2Fnovel%2Fbus%23reviews');
+  cleanup();
+  await form();
+  expect(screen.getByLabelText('Email')).toHaveValue('kamala@example.test');
 });
 
 it('shows the password to who wants to check it', async () => {

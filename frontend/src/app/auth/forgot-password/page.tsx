@@ -1,17 +1,21 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { keepEmail, typedEmail } from '@/components/AuthForm';
 import { useI18n } from '@/components/I18nProvider';
+import { signInAndGoOn } from '@/lib/account';
 import { api } from '@/lib/api';
 import { errorText } from '@/lib/errors';
 
 export default function ForgotPasswordPage() {
   const { t } = useI18n();
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(typedEmail);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [signIn, setSignIn] = useState('/auth/login');
+  useEffect(() => setSignIn(signInAndGoOn()), []);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -19,6 +23,7 @@ export default function ForgotPasswordPage() {
     setBusy(true);
     try {
       await api.forgotPassword(email.trim().toLowerCase());
+      keepEmail(email.trim());
       setSent(true);
     } catch (err) {
       setError(errorText(err, t));
@@ -43,7 +48,7 @@ export default function ForgotPasswordPage() {
           </form>
         </>
       )}
-      <p className="mt-6"><Link href="/auth/login" className="link text-sm">{t('signIn')}</Link></p>
+      <p className="mt-6"><Link href={signIn} className="link text-sm">{t('signIn')}</Link></p>
     </div>
   );
 }

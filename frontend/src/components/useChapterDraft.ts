@@ -5,7 +5,7 @@ import { formatDayTime } from '@/lib/dates';
 import { errorText } from '@/lib/errors';
 import type { Chapter } from '@/lib/types';
 import { newId } from '@/lib/utils';
-import { useConfirmFirst } from './AccountPress';
+import { useConfirmFirst, useHeldPress } from './AccountPress';
 import { useI18n } from './I18nProvider';
 import { useToast } from './Toast';
 
@@ -227,8 +227,10 @@ export function useChapterDraft({ name, chapter, create, alongside, onSaved }: O
       if (!answer) return 'choose';
       leaving = onSaved?.(answer, was) ?? false;
       if (asDraft) {
-        toast(t('savedAsDraft'), 'info');
-        confirmFirst();
+        confirmFirst({
+          id: `publish:${answer.id}`, label: t(status === 'scheduled' ? 'schedule' : 'publishNow'), value: [status, publishAt], confirmed: true,
+          path: `/dashboard/chapter/${answer.id}/edit`, note: t('savedAsDraft'),
+        });
       } else if (answer.status === 'scheduled') toast(t('comesOut', { date: formatDayTime(answer.published_at ?? publishAt ?? '', locale) }), 'success');
       else if (answer.status === 'draft') toast(t('draftSaved'), 'success');
       else if (!leaving) toast(t('saved'), 'success');
@@ -242,6 +244,9 @@ export function useChapterDraft({ name, chapter, create, alongside, onSaved }: O
       }
     }
   };
+
+  // Refused while the address was not confirmed. The link in the email opens another tab, which leads to the draft.
+  useHeldPress(`publish:${id.current}`, ([status, publishAt]: Parameters<typeof save>) => save(status, publishAt));
 
   // Only drafts, and only once the writer has settled what the text is: readers must never see
   // a change that nobody asked for, and restored text may be an accident.

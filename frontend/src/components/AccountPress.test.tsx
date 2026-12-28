@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
-import { heldPress, rememberSession } from '@/lib/account';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { dropPress, heldPress, rememberSession } from '@/lib/account';
 import { api, ApiError } from '@/lib/api';
 import type { AuthResponse, User } from '@/lib/types';
 import { ConfirmFirstProvider, useAccountPress } from './AccountPress';
@@ -27,6 +27,7 @@ beforeEach(() => {
   push.mockReset();
   carriedOut.mockReset();
 });
+afterEach(() => { vi.useRealTimers(); });
 
 it('carries out what a visitor pressed as soon as they are signed in', async () => {
   vi.spyOn(api, 'login').mockResolvedValue(person(false));
@@ -58,13 +59,49 @@ it('waits for the link in the email where the site needs a confirmed address', a
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-it('forgets the press of somebody who closes that question', async () => {
+it('goes on when the link was opened on a phone, while this page stayed in view', async () => {
+  vi.useFakeTimers();
   rememberSession(true);
-  vi.spyOn(api, 'getMe').mockResolvedValue(person(false));
+  const me = vi.spyOn(api, 'getMe').mockResolvedValue(person(false));
+  await act(async () => { render(page(true)); });
+  await click('Rate');
+  await act(() => vi.advanceTimersByTimeAsync(2 * 3_600_000));
+  expect(screen.getByRole('dialog')).toHaveTextContent('“Rate” is then done for you.');
+  expect(carriedOut).not.toHaveBeenCalled();
+
+  me.mockResolvedValue(person(true));
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  expect(carriedOut.mock.calls).toEqual([[4, true]]);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  me.mockClear();
+  await act(() => vi.advanceTimersByTimeAsync(20_000));
+  expect(me).not.toHaveBeenCalled();
+});
+
+it('does nothing twice when the tab of the link has done it already', async () => {
+  rememberSession(true);
+  const me = vi.spyOn(api, 'getMe').mockResolvedValue(person(false));
+  render(page(true));
+  await click('Rate');
+  dropPress();
+  me.mockResolvedValue(person(true));
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(carriedOut).not.toHaveBeenCalled();
+});
+
+it('forgets the press of somebody who closes that question, and does not ask once more after the link', async () => {
+  rememberSession(true);
+  const me = vi.spyOn(api, 'getMe').mockResolvedValue(person(false));
   render(page(true));
   await click('Rate');
   await click('Close');
   expect(heldPress()).toBeNull();
+
+  me.mockResolvedValue(person(true));
+  await click('Rate');
+  expect(carriedOut.mock.calls).toEqual([[4, false]]);
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('says so when nobody can be asked who is here', async () => {

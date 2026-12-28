@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { holdPress } from '@/lib/account';
 import { api, ApiError } from '@/lib/api';
 import type { User } from '@/lib/types';
 import VerifyEmailPage from './page';
@@ -11,13 +12,20 @@ vi.mock('@/components/AuthProvider', () => ({ useAuth: () => ({ user, refreshUse
 
 const refuse = (code: string, status: number) => vi.spyOn(api, 'verifyEmail').mockRejectedValue(new ApiError(code, status, code));
 
-beforeEach(() => { user = null; });
+beforeEach(() => { user = null; localStorage.clear(); });
 
 it('confirms the address, also on a device where nobody is signed in', async () => {
   vi.spyOn(api, 'verifyEmail').mockResolvedValue({ message: 'ok' });
   render(<VerifyEmailPage />);
   expect(await screen.findByText(/^Your email is confirmed/)).toBeInTheDocument();
   await waitFor(() => expect(refreshUser).toHaveBeenCalled());
+});
+
+it('leads on to what somebody was about to do, and says what it is', async () => {
+  vi.spyOn(api, 'verifyEmail').mockResolvedValue({ message: 'ok' });
+  holdPress({ id: 'publish:c1', label: 'Publish', confirmed: true, path: '/dashboard/chapter/c1/edit' });
+  render(<VerifyEmailPage />);
+  expect(await screen.findByRole('link', { name: 'Publish' })).toHaveAttribute('href', '/dashboard/chapter/c1/edit');
 });
 
 it('offers a new link when an account still waits for its first one', async () => {

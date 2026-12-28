@@ -82,8 +82,8 @@ export function Header() {
             <Link href={user && user.role !== 'reader' ? '/dashboard' : '/write'} className="btn-secondary hidden text-sm sm:inline-flex">
               <Icon name="pen" className="h-4 w-4" /> {t('write')}
             </Link>
-            {/* The two forms lead to each other, and keep the way back. */}
-            {!loading && !unsure && !user && !/^\/auth\/(login|register)$/.test(pathname) && (
+            {/* These pages lead to each other, and keep the way back. */}
+            {!loading && !unsure && !user && !/^\/auth\/(login|register|forgot-password)$/.test(pathname) && (
               <Link href={pathname === '/' || pathname.startsWith('/auth/') ? '/auth/login' : `/auth/login?next=${encodeURIComponent(pathname)}`} onClick={dropPress} className="btn-primary whitespace-nowrap text-sm">{t('signIn')}</Link>
             )}
 

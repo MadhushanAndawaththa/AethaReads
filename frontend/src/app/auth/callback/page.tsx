@@ -1,24 +1,14 @@
 'use client';
 
-import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { useEffect } from 'react';
+import { rememberedNext } from '@/components/AuthForm';
 import { useAuth } from '@/components/AuthProvider';
 
+/** Google sends people back here. Their session is already set. */
 export default function AuthCallbackPage() {
   const { refreshUser } = useAuth();
   const router = useRouter();
-
-  useEffect(() => {
-    // After OAuth redirect, refresh user state and go home
-    refreshUser().then(() => router.replace('/'));
-  }, [refreshUser, router]);
-
-  return (
-    <div className="min-h-[80vh] flex items-center justify-center">
-      <div className="text-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-purple-500 mx-auto mb-4" />
-        <p className="text-gray-400">Completing sign in...</p>
-      </div>
-    </div>
-  );
+  useEffect(() => { refreshUser().then(() => router.replace(rememberedNext())); }, [refreshUser, router]);
+  return <div className="mx-auto max-w-sm px-4 py-20"><div className="h-32 animate-pulse rounded-lg bg-[var(--bg-secondary)]" /></div>;
 }

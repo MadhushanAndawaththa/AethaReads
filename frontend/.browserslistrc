@@ -1,0 +1,7 @@
+# Many phones here are old and get no newer browser: Android 5 ends with Chrome 95 and an
+# iPhone 7 with Safari 15. Without this list Next.js builds for Chrome 111 and Safari 16.4.
+chrome >= 95
+edge >= 95
+firefox >= 98
+safari >= 15.4
+ios_saf >= 15.4

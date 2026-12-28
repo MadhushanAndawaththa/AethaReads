@@ -1,9 +1,9 @@
 .git
-.env.local
+.env*
 node_modules/
 .next/
 out/
+tests/
+playwright-report/
+test-results/
 README.md
-.gitignore
-.idea/
-.vscode/

@@ -1,253 +1,145 @@
-import { api } from '@/lib/api';
-import { notFound } from 'next/navigation';
-import { SITE_NAME, SITE_URL, formatNumber, formatDate, getLanguageLabel, getStatusColor } from '@/lib/utils';
-import Link from 'next/link';
-import Image from 'next/image';
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import { AdultGate } from '@/components/AdultGate';
+import { Avatar } from '@/components/Avatar';
+import { StartButton } from '@/components/ContinueReading';
+import { Cover } from '@/components/Cover';
+import { SupportLink } from '@/components/EndOfStory';
 import { FollowButton } from '@/components/FollowButton';
+import { Icon } from '@/components/Icon';
+import { MoreMenu } from '@/components/MoreMenu';
+import { NovelTabs } from '@/components/NovelTabs';
+import { AdultBadge, Awards, Facts, StatusBadge, Suggestions } from '@/components/novels';
+import { OfflineButton } from '@/components/OfflineButton';
 import { ReportButton } from '@/components/ReportButton';
-import { ReviewSection } from '@/components/ReviewSection';
-import { ResumeReading } from '@/components/ResumeReading';
+import { SaveButton } from '@/components/SaveButton';
+import { ShareButton } from '@/components/ShareButton';
+import { adultAllowed } from '@/lib/adult-server';
+import { api } from '@/lib/api';
+import { getI18n } from '@/lib/i18n-server';
+import { loadNovel } from '@/lib/load';
+import { formatDay } from '@/lib/dates';
+import { beginning, blurb, formatNumber, genreName, isOnePart, jsonLd, siteUrl, storyPath, warningName } from '@/lib/utils';
 
-interface NovelPageProps {
-  params: Promise<{ slug: string }>;
-}
+// A story that calls itself ongoing but has been silent this long gets a plain note,
+// so nobody starts it expecting an ending soon.
+const QUIET_MS = 90 * 86_400_000;
 
-export async function generateMetadata({ params }: NovelPageProps): Promise<Metadata> {
+type Props = { params: Promise<{ slug: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
-  try {
-    const data = await api.getNovelBySlug(slug);
-    const novel = data.novel;
-    return {
-      title: `${novel.title} - Read Online`,
-      description: novel.description?.slice(0, 160) || `Read ${novel.title} by ${novel.author} online.`,
-      openGraph: {
-        title: `${novel.title} | ${SITE_NAME}`,
-        description: novel.description?.slice(0, 160),
-        type: 'article',
-        url: `${SITE_URL}/novel/${slug}`,
-        images: novel.cover_url ? [{ url: novel.cover_url }] : [],
-      },
-    };
-  } catch {
-    return { title: 'Novel Not Found' };
-  }
-}
-
-export const revalidate = 300; // ISR: 5 minutes
-
-export default async function NovelPage({ params }: NovelPageProps) {
-  const { slug } = await params;
-
-  let data;
-  try {
-    data = await api.getNovelBySlug(slug);
-  } catch {
-    notFound();
-  }
-
-  const { novel, chapters } = data;
-
-  const jsonLd = {
-    '@context': 'https://schema.org',
-    '@type': 'Book',
-    name: novel.title,
-    author: {
-      '@type': 'Person',
-      name: novel.author,
-    },
-    description: novel.description,
-    genre: novel.genres?.map((g) => g.name) || [],
-    url: `${SITE_URL}/novel/${slug}`,
-    numberOfPages: novel.chapter_count,
-    bookFormat: 'EBook',
-    ...(novel.cover_url ? { image: novel.cover_url } : {}),
+  const { novel } = await loadNovel(slug);
+  const description = beginning(novel.description || blurb(novel), 200) || novel.title;
+  return {
+    title: `${novel.title} – ${novel.author}`,
+    description,
+    alternates: { canonical: storyPath(novel) },
+    robots: novel.adult ? { index: false } : undefined,
+    openGraph: { type: 'book', title: novel.title, description, images: [novel.cover_url || '/og.png'] },
   };
+}
+
+export default async function NovelPage({ params }: Props) {
+  const { t, locale } = await getI18n();
+  const { slug } = await params;
+  const { novel, chapters: list } = await loadNovel(slug);
+  const adult = await adultAllowed();
+  if (novel.adult && !adult) return <AdultGate title={novel.title} />;
+  const chapters = list ?? [];
+  // Suggestions are an extra: the page must open without them.
+  const { data: similar } = await api.getSimilar(slug, adult).catch(() => ({ data: [] }));
+  // One text opens at once, so this page only holds what else there is to know about it.
+  const onePart = isOnePart(novel);
+  const poem = onePart && novel.novel_type === 'poetry';
+  const quiet = novel.status === 'ongoing' && novel.last_chapter_at && Date.now() - Date.parse(novel.last_chapter_at) > QUIET_MS;
+  const url = `${siteUrl()}/novel/${slug}`;
+  const rated = novel.rating_count > 0;
+  const figures: { label: string; value: string; gold?: boolean }[] = [{ label: t('views', { n: formatNumber(novel.views) }), value: formatNumber(novel.views) }];
+  // Nobody gives a poem stars, and nobody follows what is finished from the start.
+  if (!poem) figures.unshift({ label: rated ? t('ratingsN', { n: novel.rating_count }) : t('rating'), value: rated ? `★ ${novel.rating.toFixed(1)}` : '–', gold: rated });
+  if (!onePart) figures.push({ label: t('followers', { n: formatNumber(novel.follower_count) }), value: formatNumber(novel.follower_count) });
+
+  const about = (
+    <div className="space-y-6">
+      <Awards awards={novel.awards} t={t} />
+      <p className="max-w-prose whitespace-pre-line text-lg leading-relaxed text-[var(--text-secondary)]">{novel.description || blurb(novel) || t('noDescription')}</p>
+      {novel.genres?.length > 0 && (
+        <div className="flex flex-wrap gap-2">{novel.genres.map((genre) => <Link key={genre.id} href={`/browse?genre=${genre.slug}`} className="chip">{genreName(genre, locale)}</Link>)}</div>
+      )}
+      {novel.tags?.length > 0 && (
+        <p className="flex flex-wrap gap-x-3 gap-y-1 text-sm">{novel.tags.map((tag) => <Link key={tag} href={`/browse?tag=${encodeURIComponent(tag)}`} className="text-[var(--text-muted)] hover:text-[var(--accent)]">#{tag}</Link>)}</p>
+      )}
+      {novel.warnings?.length > 0 && (
+        <p className="text-sm text-[var(--text-secondary)]"><strong>{t('contentWarnings')}:</strong> {novel.warnings.map((warning) => warningName(warning, locale)).join(', ')}</p>
+      )}
+      <SupportLink url={novel.support_url} />
+    </div>
+  );
 
   return (
-    <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-      />
+    <div className="mx-auto max-w-4xl px-4 py-6 md:py-10">
+      {/* A single text says this on its own page, which is the one search engines should show. */}
+      {!onePart && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd({
+        '@context': 'https://schema.org', '@type': 'Book', name: novel.title, url, description: novel.description,
+        author: { '@type': 'Person', name: novel.author }, inLanguage: novel.language === 'bilingual' ? undefined : novel.language,
+        genre: novel.genres?.map((genre) => genre.name), image: novel.cover_url ? new URL(novel.cover_url, siteUrl()).href : undefined,
+      }) }} />}
 
-      <div className="max-w-4xl mx-auto px-4 py-6">
-        {/* Breadcrumb */}
-        <nav className="flex items-center gap-2 text-xs text-[var(--text-muted)] mb-6">
-          <Link href="/" className="hover:text-brand-500">Home</Link>
-          <span>/</span>
-          <Link href="/browse" className="hover:text-brand-500">Browse</Link>
-          <span>/</span>
-          <span className="text-[var(--text-primary)] truncate">{novel.title}</span>
-        </nav>
-
-        {/* Novel Header */}
-        <div className="flex gap-4 md:gap-6 mb-8">
-          {/* Cover */}
-          <div className="w-28 md:w-40 shrink-0">
-            <div className="aspect-[3/4] bg-[var(--bg-secondary)] rounded-xl overflow-hidden border border-[var(--border-color)] shadow-lg">
-              {novel.cover_url ? (
-                <div className="relative w-full h-full">
-                  <Image
-                    src={novel.cover_url}
-                    alt={novel.title}
-                    fill
-                    sizes="160px"
-                    className="object-cover"
-                  />
-                </div>
-              ) : (
-                <div className={`w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br ${novel.language === 'en' ? 'from-purple-900/30 to-purple-700/20' : 'from-brand-900/30 to-brand-700/20'} text-[var(--text-muted)]`}>
-                  <span className="text-4xl">📖</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Info */}
-          <div className="flex-1 min-w-0">
-            <h1 className="text-xl md:text-3xl font-bold mb-1.5 leading-tight">{novel.title}</h1>
-            <Link
-              href={`/user/${novel.author}`}
-              className="text-sm text-[var(--text-secondary)] hover:text-brand-500 mb-3 inline-block"
-            >
-              by {novel.author}
-            </Link>
-
-            <div className="flex flex-wrap gap-2 mb-3">
-              <span className={`text-xs font-semibold px-2.5 py-1 rounded-full capitalize ${getStatusColor(novel.status)}`}>
-                {novel.status}
-              </span>
-              <span className={`text-xs font-semibold px-2.5 py-1 rounded-full bg-brand-500/10 text-brand-500 ${novel.language === 'si' ? 'sinhala-text' : ''}`}>
-                {getLanguageLabel(novel.language)}
-              </span>
-              {novel.genres?.map((genre) => (
-                <Link
-                  key={genre.id}
-                  href={`/browse?genre=${genre.slug}`}
-                  className="text-xs px-2.5 py-1 rounded-full bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-brand-500 hover:bg-brand-500/10 transition-colors border border-[var(--border-color)]"
-                >
-                  {genre.name}
-                </Link>
-              ))}
-            </div>
-
-            {novel.warnings && novel.warnings.length > 0 && (
-              <div className="mb-3">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[var(--text-muted)] mb-2">Content Warnings</p>
-                <div className="flex flex-wrap gap-2">
-                  {novel.warnings.map((warning) => (
-                    <span
-                      key={warning.id}
-                      className="text-xs px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20"
-                    >
-                      {warning.name}
-                    </span>
-                  ))}
-                </div>
+      <div className="mb-8 grid grid-cols-[7rem_1fr] gap-x-5 gap-y-5 sm:grid-cols-[13rem_1fr] sm:gap-x-8">
+        <Cover title={novel.title} author={novel.author} src={novel.cover_url} eager className="sm:row-span-2" />
+        <div className="min-w-0 self-end">
+          <h1 className="font-display text-3xl font-extrabold leading-tight sm:text-4xl">{novel.title}</h1>
+          <p className="mb-3 mt-1 text-lg text-[var(--text-secondary)]">
+            {novel.author_username ? (
+              <Link href={`/user/${novel.author_username}`} className="link inline-flex max-w-full items-center gap-2">
+                <Avatar name={novel.author} src={novel.author_avatar} className="h-7 w-7 text-xs" /> <span className="min-w-0 break-words">{novel.author}</span>
+              </Link>
+            ) : novel.author}
+          </p>
+          {(!onePart || novel.adult) && (
+            <p className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+              {!onePart && <StatusBadge status={novel.status} t={t} />}
+              {novel.adult && <AdultBadge t={t} />}
+              {!onePart && <span className="text-[var(--text-muted)]">{t(`type_${novel.novel_type}`)}</span>}
+            </p>
+          )}
+          <Facts novel={novel} t={t} />
+          {quiet && novel.last_chapter_at && <p className="mt-1 text-sm text-[var(--text-muted)]">{t('quietSince', { date: formatDay(novel.last_chapter_at, locale) })}</p>}
+        </div>
+        <div className="col-span-2 sm:col-span-1 sm:col-start-2">
+          <dl className="mb-5 flex flex-wrap gap-x-8 gap-y-3">
+            {figures.map(({ label, value, gold }) => (
+              <div key={label} className="flex flex-col-reverse">
+                <dt className="text-sm text-[var(--text-muted)]">{label}</dt>
+                <dd className={`text-xl font-bold tabular-nums ${gold ? 'text-[var(--rating)]' : ''}`}>{value}</dd>
               </div>
-            )}
-
-            <div className="flex flex-wrap gap-4 text-xs text-[var(--text-muted)] mb-4">
-              <span className="flex items-center gap-1">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
-                </svg>
-                {novel.chapter_count} Chapters
-              </span>
-              <span className="flex items-center gap-1">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                </svg>
-                {formatNumber(novel.views)} Views
-              </span>
-              {novel.follower_count > 0 && (
-                <span className="flex items-center gap-1">
-                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
-                  </svg>
-                  {formatNumber(novel.follower_count)} Followers
-                </span>
-              )}
-              {novel.rating > 0 && (
-                <span className="flex items-center gap-1 text-yellow-500">
-                  ★ {novel.rating.toFixed(1)}
-                </span>
-              )}
-            </div>
-
-            {/* CTA buttons */}
-            <div className="flex flex-wrap gap-2">
-              {chapters.length > 0 && (
-                <Link
-                  href={`/novel/${slug}/${chapters[0].chapter_number}`}
-                  className="btn-primary inline-flex items-center gap-2 text-sm"
-                >
-                  Start Reading
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14 5l7 7m0 0l-7 7m7-7H3" />
-                  </svg>
-                </Link>
-              )}
-              <FollowButton slug={slug} followerCount={novel.follower_count} />
-              <ResumeReading slug={slug} />
-              <ReportButton targetType="novel" targetId={novel.id} />
+            ))}
+          </dl>
+          <div className="flex flex-wrap gap-2 [&>*]:flex-auto sm:[&>*]:flex-none">
+            {chapters.length > 0 && <StartButton slug={slug} className="!basis-full sm:!basis-auto" />}
+            {/* A finished story has nothing new to announce. */}
+            <FollowButton slug={slug} onlyIfFollowing={novel.status === 'completed'} />
+            <SaveButton slug={slug} />
+            <div className="flex gap-2 [&>span]:flex-1">
+              <ShareButton path={storyPath(novel)} title={onePart ? `${novel.title} – ${novel.author}` : novel.title} className="btn-secondary w-full" />
+              <MoreMenu>
+                <OfflineButton slug={slug} chapters={chapters.map((chapter) => chapter.chapter_number)} />
+                <span className="flex items-center gap-3 rounded px-3 hover:bg-[var(--bg-hover)]"><Icon name="flag" className="h-4 w-4" /><ReportButton targetType="novel" targetId={novel.id} className="flex-1 py-2.5 text-left text-sm" /></span>
+              </MoreMenu>
             </div>
           </div>
         </div>
-
-        {/* Description */}
-        <section className="mb-8">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-3">Synopsis</h2>
-          <div className="card p-4 md:p-5">
-            <p className="text-sm leading-relaxed text-[var(--text-secondary)] whitespace-pre-line">
-              {novel.description || 'No description available.'}
-            </p>
-          </div>
-        </section>
-
-        {/* Chapter List */}
-        <section className="mb-10">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-3">
-            Chapters ({chapters.length})
-          </h2>
-          <div className="card divide-y divide-[var(--border-color)]">
-            {chapters.length > 0 ? (
-              chapters.map((chapter) => (
-                <Link
-                  key={chapter.id}
-                  href={`/novel/${slug}/${chapter.chapter_number}`}
-                  className="flex items-center justify-between p-3 md:p-4 hover:bg-[var(--bg-secondary)] transition-colors group"
-                >
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium group-hover:text-brand-500 transition-colors">
-                      <span className="text-[var(--text-muted)]">Ch.{chapter.chapter_number}</span>
-                      {chapter.title && (
-                        <span className="ml-2">{chapter.title}</span>
-                      )}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 text-[10px] text-[var(--text-muted)] shrink-0 ml-2">
-                    <span>{chapter.word_count.toLocaleString()}w</span>
-                    <span className="hidden sm:inline">{formatDate(chapter.created_at)}</span>
-                    <svg className="w-4 h-4 opacity-0 group-hover:opacity-100 transition-opacity" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                    </svg>
-                  </div>
-                </Link>
-              ))
-            ) : (
-              <div className="p-8 text-center text-[var(--text-muted)] text-sm">
-                No chapters published yet.
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Reviews */}
-        <ReviewSection slug={slug} />
       </div>
-    </>
+
+      {poem ? about : <NovelTabs slug={slug} authorUsername={novel.author_username} chapters={chapters} onePart={onePart} about={about} />}
+
+      {similar.length > 0 && (
+        <section className="mt-14 border-t border-[var(--border-color)] pt-8">
+          <h2 className="section-title mb-4">{t('similar')}</h2>
+          <Suggestions novels={similar} t={t} />
+        </section>
+      )}
+    </div>
   );
 }

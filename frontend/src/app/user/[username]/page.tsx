@@ -1,170 +1,166 @@
 import type { Metadata } from 'next';
-import Image from 'next/image';
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
-import type { Novel, UserProfile } from '@/lib/types';
-import { NovelCard } from '@/components/NovelCard';
-import { formatDate, SITE_NAME } from '@/lib/utils';
+import { AdultHidden } from '@/components/AdultGate';
+import { Avatar } from '@/components/Avatar';
+import { Cover } from '@/components/Cover';
+import { SupportLink } from '@/components/EndOfStory';
+import { FollowWriterButton } from '@/components/FollowButton';
+import { Icon } from '@/components/Icon';
+import { IfMine } from '@/components/IfMine';
+import { Awards, Empty, ListCard, PoemCard, WorkRow } from '@/components/novels';
+import { ReportButton } from '@/components/ReportButton';
+import { ShareButton } from '@/components/ShareButton';
+import { Stars } from '@/components/Stars';
+import { formatDate, formatMonth } from '@/lib/dates';
+import { getI18n } from '@/lib/i18n-server';
+import { loadProfile } from '@/lib/load';
+import { NOVEL_TYPES } from '@/lib/types';
+import { formatNumber, SITE_NAME, socialName } from '@/lib/utils';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
+type Props = { params: Promise<{ username: string }>; searchParams: Promise<{ sort?: string }> };
 
-interface UserProfileResponse {
-  user: UserProfile;
-  novels: Novel[];
-}
+/** Fewer works than this fit on two screens of a phone, where nobody needs help to find one. */
+const MANY = 6;
 
-async function fetchProfile(username: string): Promise<UserProfileResponse | null> {
-  try {
-    const res = await fetch(`${API_BASE}/api/users/${username}`, {
-      next: { revalidate: 300 },
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error('Failed to fetch profile');
-    return res.json();
-  } catch {
-    return null;
-  }
-}
+const isWebLink = (url: unknown): url is string => typeof url === 'string' && /^https?:\/\//i.test(url);
 
-function parseSocialLinks(raw: string | undefined): Record<string, string> {
-  try {
-    return JSON.parse(raw || '{}') as Record<string, string>;
-  } catch {
-    return {};
-  }
-}
-
-export async function generateMetadata({
-  params,
-}: {
-  params: Promise<{ username: string }>;
-}): Promise<Metadata> {
-  const { username } = await params;
-  const data = await fetchProfile(username);
-  if (!data) return { title: 'User not found' };
-  const { user } = data;
-  const title = `${user.display_name} (@${user.username}) | ${SITE_NAME}`;
-  const description = user.bio
-    ? user.bio.slice(0, 155)
-    : `Read novels by ${user.display_name} on ${SITE_NAME}.`;
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { user, novels, hidden_adult: hidden } = await loadProfile((await params).username);
   return {
-    title,
-    description,
-    openGraph: {
-      type: 'profile',
-      title,
-      description,
-      ...(user.avatar_url ? { images: [{ url: user.avatar_url, width: 200, height: 200 }] } : {}),
-    },
-    twitter: {
-      card: 'summary',
-      title,
-      description,
-      ...(user.avatar_url ? { images: [user.avatar_url] } : {}),
-    },
+    title: user.display_name || user.username,
+    description: user.bio?.slice(0, 160) || novels.slice(0, 3).map((novel) => novel.title).join(' · ') || undefined,
+    alternates: { canonical: `/user/${user.username}` },
+    // Writers want to be found. Whoever only reads did not ask for that.
+    robots: novels.length || hidden ? undefined : { index: false },
+    openGraph: { type: 'profile', images: [user.avatar_url || '/og.png'] },
+    twitter: { card: user.avatar_url ? 'summary' : 'summary_large_image' },
   };
 }
 
-export default async function UserProfilePage({
-  params,
-}: {
-  params: Promise<{ username: string }>;
-}) {
-  const { username } = await params;
-  const data = await fetchProfile(username);
-  if (!data) notFound();
+export default async function UserPage({ params, searchParams }: Props) {
+  const { t, locale } = await getI18n();
+  const { user, novels, hidden_adult: hidden, lists, awards, reviews } = await loadProfile((await params).username);
+  const popular = (await searchParams).sort === 'popular';
+  const name = user.display_name || user.username;
+  const path = `/user/${user.username}`;
+  const profile = user.author_profile;
+  const publishes = novels.length > 0 || hidden > 0;
 
-  const { user: profile, novels } = data;
-
-  const roleLabel: Record<string, string> = { admin: 'Admin', author: 'Author', reader: 'Reader' };
-  const roleColor: Record<string, string> = {
-    admin: 'text-red-400 bg-red-400/10 border-red-400/20',
-    author: 'text-brand-400 bg-brand-400/10 border-brand-400/20',
-    reader: 'text-[var(--text-muted)] bg-[var(--bg-secondary)] border-[var(--border-color)]',
+  // The site sends the newest first.
+  const sorted = popular ? [...novels].sort((a, b) => b.views - a.views) : novels;
+  const works = NOVEL_TYPES.map((type) => ({ type, list: sorted.filter((novel) => novel.novel_type === type) })).filter(({ list }) => list.length > 0);
+  const sections: { id: string; label: string; count?: number }[] = [
+    ...works.map(({ type, list }) => ({ id: type, label: t(`types_${type}`), count: list.length })),
+    ...(lists.length ? [{ id: 'lists', label: t('readingLists'), count: lists.length }] : []),
+    ...(reviews.length ? [{ id: 'reviews', label: t('reviews') }] : []), // the latest ones, so there is nothing to count
+  ];
+  const heading = (id: string) => {
+    const { label, count } = sections.find((section) => section.id === id)!;
+    return <h2 className="section-title mb-3">{label} <span className="text-lg font-normal text-[var(--text-muted)]">{count}</span></h2>;
   };
 
-  const initials = profile.display_name
-    .split(' ')
-    .map((w: string) => w[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2);
-
-  const brandColor = profile.author_profile?.brand_color || '#4c6ef5';
-  const socialLinks = parseSocialLinks(profile.author_profile?.social_links);
+  let social: [string, string][] = [];
+  try {
+    social = Object.entries(JSON.parse(profile?.social_links || '{}')).filter((entry): entry is [string, string] => isWebLink(entry[1]));
+  } catch {}
+  if (isWebLink(profile?.website_url)) social.unshift([new URL(profile.website_url).hostname, profile.website_url]);
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-8 space-y-8">
-      <div className="card overflow-hidden">
-        <div
-          className="h-28 md:h-36"
-          style={{ background: `linear-gradient(135deg, ${brandColor}, rgba(76, 110, 245, 0.12))` }}
-        />
-        <div className="p-6 pt-0">
-          <div className="flex flex-col gap-5 md:flex-row md:items-start">
-            <div className="relative -mt-10 w-20 h-20 rounded-2xl overflow-hidden bg-brand-500/10 flex items-center justify-center shrink-0 border-4 border-[var(--bg-card)]">
-              {profile.avatar_url ? (
-                <Image src={profile.avatar_url} alt={profile.display_name} fill sizes="80px" className="object-cover" />
-              ) : (
-                <span className="text-2xl font-bold text-brand-500">{initials}</span>
-              )}
-            </div>
-
-            <div className="flex-1 min-w-0 pt-2">
-              <div className="flex items-center gap-3 flex-wrap mb-1">
-                <h1 className="text-xl font-bold">{profile.display_name}</h1>
-                <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${roleColor[profile.role] ?? roleColor.reader}`}>
-                  {roleLabel[profile.role] ?? profile.role}
-                </span>
-              </div>
-              <p className="text-sm text-[var(--text-muted)] mb-2">@{profile.username}</p>
-              {profile.bio && (
-                <p className="text-sm text-[var(--text-secondary)] mb-3 max-w-2xl leading-relaxed">{profile.bio}</p>
-              )}
-
-              <div className="flex flex-wrap gap-3 text-xs text-[var(--text-muted)] mb-3">
-                <span>Joined {formatDate(profile.created_at)}</span>
-                {profile.author_profile && <span>{profile.author_profile.total_views.toLocaleString()} total views</span>}
-                {profile.author_profile && <span>{profile.author_profile.total_followers.toLocaleString()} followers</span>}
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {profile.author_profile?.website_url && (
-                  <a href={profile.author_profile.website_url} target="_blank" rel="noreferrer" className="text-xs px-3 py-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-brand-500/40 transition">Website</a>
-                )}
-                {socialLinks.facebook && (
-                  <a href={socialLinks.facebook} target="_blank" rel="noreferrer" className="text-xs px-3 py-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-brand-500/40 transition">Facebook</a>
-                )}
-                {socialLinks.discord && (
-                  <a href={socialLinks.discord} target="_blank" rel="noreferrer" className="text-xs px-3 py-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-brand-500/40 transition">Discord</a>
-                )}
-                {socialLinks.patreon && (
-                  <a href={socialLinks.patreon} target="_blank" rel="noreferrer" className="text-xs px-3 py-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-brand-500/40 transition">Support</a>
-                )}
-              </div>
-            </div>
-          </div>
+    <div className="mx-auto max-w-3xl px-4 py-8">
+      <header className="mb-10 grid grid-cols-[auto_1fr] gap-x-4 gap-y-4 sm:gap-x-6">
+        <Avatar name={name} src={user.avatar_url} className="h-20 w-20 font-display text-4xl sm:row-span-2 sm:h-28 sm:w-28 sm:text-6xl" />
+        <div className="self-center">
+          <h1 className="font-display text-3xl font-extrabold leading-tight">{name}</h1>
+          <p className="facts mt-1 text-sm text-[var(--text-muted)]">
+            <span>@{user.username}</span>
+            {profile && publishes && <span>{t('followersN', { n: formatNumber(profile.total_followers) })}</span>}
+            {profile && publishes && <span>{t('viewsN', { n: formatNumber(profile.total_views) })}</span>}
+            <span>{t('since', { site: SITE_NAME, date: formatMonth(user.created_at, locale) })}</span>
+          </p>
         </div>
-      </div>
-
-      {novels.length > 0 && (
-        <section>
-          <h2 className="text-lg font-semibold mb-4">
-            {profile.display_name}&apos;s Novels
-            <span className="ml-2 text-sm text-[var(--text-muted)] font-normal">({novels.length})</span>
-          </h2>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3 md:gap-4">
-            {novels.map((novel) => (
-              <NovelCard key={novel.id} novel={novel} showRating />
-            ))}
+        <div className="col-span-2 space-y-4 sm:col-span-1 sm:col-start-2">
+          {user.bio && <p className="max-w-prose whitespace-pre-line leading-relaxed text-[var(--text-secondary)]">{user.bio}</p>}
+          <Awards awards={awards} t={t} />
+          {social.length > 0 && (
+            <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+              {social.map(([label, url]) => <a key={label} href={url} target="_blank" rel="noopener noreferrer nofollow ugc" className="link">{socialName(label)}</a>)}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <IfMine username={user.username} others={(
+              <>
+                {publishes && <FollowWriterButton username={user.username} name={name} className="btn-primary" />}
+                <ShareButton path={path} title={name} />
+                <ReportButton targetType="user" targetId={user.id} className="px-2 py-2 text-sm text-[var(--text-muted)] hover:text-[var(--accent)]" />
+              </>
+            )}>
+              <Link href="/settings#profile" className="btn-secondary"><Icon name="pen" className="h-4 w-4" /> {t('editProfile')}</Link>
+              <ShareButton path={path} title={name} />
+              <p className="mt-1 basis-full text-sm text-[var(--text-muted)]">{t('seenByOthers')}</p>
+            </IfMine>
           </div>
-        </section>
+          {publishes && <SupportLink url={profile?.support_url} />}
+        </div>
+      </header>
+
+      {novels.length >= MANY && (
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-sm">
+          {sections.length > 1 && (
+            <nav aria-label={t('worksN', { n: novels.length })} className="flex flex-wrap gap-2">
+              {sections.map(({ id, label, count }) => <a key={id} href={`#${id}`} className="chip">{label} {count}</a>)}
+            </nav>
+          )}
+          <nav aria-label={t('sort')} className="flex gap-4">
+            {([['sortNewest', path, !popular], ['sortPopular', `${path}?sort=popular`, popular]] as const).map(([label, href, on]) => (
+              <Link key={label} href={href} scroll={false} aria-current={on ? 'true' : undefined} className={`py-1 ${on ? 'font-semibold' : 'link'}`}>{t(label)}</Link>
+            ))}
+          </nav>
+        </div>
       )}
 
-      {(profile.role === 'author' || profile.role === 'admin') && novels.length === 0 && (
-        <div className="card p-8 text-center text-[var(--text-muted)]">
-          <p className="text-sm">This author hasn&apos;t published any novels yet.</p>
-        </div>
+      <div className="space-y-12">
+        {works.map(({ type, list }) => (
+          <section key={type} id={type} className="scroll-mt-20">
+            {heading(type)}
+            {type === 'poetry'
+              ? <div className="grid gap-4 sm:grid-cols-2">{list.map((novel) => <PoemCard key={novel.id} novel={novel} t={t} byline={false} />)}</div>
+              : <ul className="border-t border-[var(--border-color)]">{list.map((novel) => <WorkRow key={novel.id} novel={novel} t={t} />)}</ul>}
+          </section>
+        ))}
+        <AdultHidden count={hidden} />
+
+        {lists.length > 0 && (
+          <section id="lists" className="scroll-mt-20">
+            {heading('lists')}
+            <ul className="grid gap-3 sm:grid-cols-2">{lists.map((list) => <li key={list.id}><ListCard list={list} t={t} /></li>)}</ul>
+          </section>
+        )}
+
+        {reviews.length > 0 && (
+          <section id="reviews" className="scroll-mt-20">
+            {heading('reviews')}
+            <ul className="border-t border-[var(--border-color)]">
+              {reviews.map((review) => (
+                <li key={review.id} className="flex gap-4 border-b border-[var(--border-color)] py-4">
+                  <Link href={`/novel/${review.novel_slug}`} className="w-12 shrink-0" tabIndex={-1} aria-hidden="true"><Cover title={review.novel_title} src={review.novel_cover_url} /></Link>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-semibold leading-snug"><Link href={`/novel/${review.novel_slug}`} className="hover:text-[var(--accent)]">{review.novel_title}</Link></h3>
+                    <p className="flex flex-wrap items-center gap-x-3 text-sm text-[var(--text-muted)]">
+                      <Stars value={review.overall_rating} /> <span className="truncate">{review.novel_author}</span> <time dateTime={review.created_at}>{formatDate(review.created_at, locale)}</time>
+                    </p>
+                    <p className="mt-1.5 line-clamp-6 whitespace-pre-line break-words leading-relaxed text-[var(--text-secondary)]">{review.body}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
+
+      {!publishes && sections.length === 0 && (
+        <IfMine username={user.username} others={<Empty title={t('emptyCatalogue')} />}>
+          <Empty title={t('emptyProfile')}><Link href="/browse" className="btn-primary">{t('findStory')}</Link></Empty>
+        </IfMine>
       )}
     </div>
   );

@@ -1,51 +1,26 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
-  content: [
-    './src/**/*.{js,ts,jsx,tsx,mdx}',
-  ],
+  content: ['./src/**/*.{js,ts,jsx,tsx,mdx}'],
   darkMode: 'class',
+  // Our reading theme is also called "sepia"; Tailwind's filter of that name would tint the whole page.
+  corePlugins: { sepia: false },
   theme: {
     extend: {
       colors: {
-        // Brand palette
+        // Lac red, the ground colour of Kandyan temple murals.
         brand: {
-          50: '#f0f4ff',
-          100: '#dbe4ff',
-          200: '#bac8ff',
-          300: '#91a7ff',
-          400: '#748ffc',
-          500: '#5c7cfa',
-          600: '#4c6ef5',
-          700: '#4263eb',
-          800: '#3b5bdb',
-          900: '#364fc7',
+          50: '#fdf3f1', 100: '#fbe2dd', 200: '#f6c4bb', 300: '#ee9c8e', 400: '#e2705e',
+          500: '#cf4a37', 600: '#b13324', 700: '#91271b', 800: '#742018', 900: '#5a1a14',
         },
-        // Reading themes
-        sepia: {
-          bg: '#f4ecd8',
-          text: '#5b4636',
-          card: '#efe6d5',
-        },
+        gold: { 400: '#efc46d', 500: '#c98f1e' },
       },
       fontFamily: {
-        sans: ['Inter', 'Noto Sans Sinhala', 'system-ui', '-apple-system', 'sans-serif'],
-        serif: ['Georgia', 'Cambria', 'serif'],
-        reading: ['Merriweather', 'Georgia', 'serif'],
-        sinhala: ['Noto Sans Sinhala', 'Inter', 'system-ui', 'sans-serif'],
+        // See src/app/fonts.css.
+        sans: ['Noto Sans', 'Noto Sans Fallback', 'Noto Sans Sinhala', 'Noto Sans Tamil', 'system-ui', 'sans-serif'],
+        display: ['Abhaya Libre', 'Abhaya Libre Fallback', 'Noto Serif Tamil Title', 'Georgia', 'serif'],
+        reading: ['Noto Serif', 'Noto Serif Fallback', 'Noto Serif Sinhala', 'Noto Serif Tamil', 'Georgia', 'serif'],
       },
-      typography: {
-        DEFAULT: {
-          css: {
-            maxWidth: 'none',
-          },
-        },
-      },
-      screens: {
-        'xs': '375px',
-      },
+      screens: { xs: '375px' },
     },
   },
-  plugins: [
-    require('@tailwindcss/typography'),
-  ],
 };

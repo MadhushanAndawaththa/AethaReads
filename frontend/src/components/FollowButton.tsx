@@ -1,85 +1,91 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { useAuth } from './AuthProvider';
+import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { useRouter } from 'next/navigation';
+import { errorText } from '@/lib/errors';
+import type { MessageKey } from '@/lib/i18n';
+import { shouldAskForPush, turnPushOn } from '@/lib/push';
+import { useAuth, useNeedAccount } from './AuthProvider';
+import { useConfirm } from './ConfirmDialog';
+import { Icon } from './Icon';
+import { useI18n } from './I18nProvider';
+import { useToast } from './Toast';
 
-interface FollowButtonProps {
-  slug: string;
-  initialFollowing?: boolean;
-  followerCount?: number;
-  className?: string;
+/** After the first follow, asks once whether this device should get notices too. */
+function useAskForNotices() {
+  const { t, locale } = useI18n();
+  const { confirm } = useConfirm();
+  const { toast } = useToast();
+  return async () => {
+    if (!(await shouldAskForPush())) return;
+    if (!(await confirm({ message: t('phoneNoticeAsk'), confirmLabel: t('phoneNoticeYes'), cancelLabel: t('phoneNoticeNo') }))) return;
+    const state = await turnPushOn(locale).catch(() => 'off');
+    toast(t(state === 'on' ? 'phoneNoticesOn' : state === 'blocked' ? 'phoneNoticesBlocked' : 'errorTitle'), state === 'on' ? 'success' : 'info');
+  };
 }
 
-export function FollowButton({ slug, initialFollowing = false, followerCount = 0, className = '' }: FollowButtonProps) {
+interface Props {
+  check: () => Promise<{ following: boolean }>;
+  change: (on: boolean) => Promise<unknown>;
+  label: MessageKey;
+  /** Said after following, where it is not obvious what that does. */
+  explain?: string;
+  className?: string;
+  /** Keeps the button out of the way unless there is something to undo. */
+  onlyIfFollowing?: boolean;
+}
+
+function Follow({ check, change, label, explain, className = 'btn-secondary', onlyIfFollowing = false }: Props) {
   const { user } = useAuth();
-  const router = useRouter();
-  const [following, setFollowing] = useState(initialFollowing);
-  const [count, setCount] = useState(followerCount);
-  const [loading, setLoading] = useState(false);
-  const [checked, setChecked] = useState(false);
+  const { t } = useI18n();
+  const { toast } = useToast();
+  const needAccount = useNeedAccount();
+  const askForNotices = useAskForNotices();
+  const [following, setFollowing] = useState(false);
+  const [known, setKnown] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!user || checked) return;
-    api.checkFollowing(slug)
-      .then((res) => { setFollowing(res.following); setChecked(true); })
-      .catch(() => setChecked(true));
-  }, [user, slug, checked]);
+    if (!user) return;
+    let active = true;
+    check().then((res) => { if (active) { setFollowing(res.following); setKnown(true); } }).catch(() => {});
+    return () => { active = false; };
+    // `check` is a new function on every render; the person is what matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
 
-  const handleClick = async () => {
-    if (!user) { router.push('/auth/login'); return; }
-    setLoading(true);
+  if (onlyIfFollowing && !(known && following)) return null;
+
+  const press = async () => {
+    const on = !following;
+    setBusy(true);
     try {
-      if (following) {
-        await api.unfollowNovel(slug);
-        setFollowing(false);
-        setCount((c) => Math.max(0, c - 1));
-      } else {
-        await api.followNovel(slug);
-        setFollowing(true);
-        setCount((c) => c + 1);
-      }
-    } catch {
-      // silently fail — follow state stays unchanged
+      if (!(await needAccount())) return;
+      await change(on);
+      setFollowing(on);
+      if (on && explain) toast(explain, 'success');
+      if (on) askForNotices();
+    } catch (err) {
+      toast(errorText(err, t), 'error');
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
   return (
-    <button
-      onClick={handleClick}
-      disabled={loading}
-      className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium text-sm transition-all duration-150 active:scale-[0.97] disabled:opacity-60 ${
-        following
-          ? 'bg-brand-600/20 text-brand-400 hover:bg-red-500/10 hover:text-red-400 border border-brand-500/30 hover:border-red-500/30'
-          : 'btn-primary'
-      } ${className}`}
-    >
-      {loading ? (
-        <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
-          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-        </svg>
-      ) : following ? (
-        <>
-          <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-            <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-          </svg>
-          Following
-        </>
-      ) : (
-        <>
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
-          </svg>
-          Follow
-        </>
-      )}
-      {count > 0 && (
-        <span className="text-xs opacity-70">{count.toLocaleString()}</span>
-      )}
+    <button onClick={press} disabled={busy} aria-pressed={following} className={following ? 'btn-secondary !text-[var(--accent)]' : className}>
+      <Icon name={following ? 'check' : 'bell'} className="h-4 w-4" /> {t(following ? 'following' : label)}
     </button>
   );
+}
+
+export function FollowButton({ slug, ...rest }: { slug: string; className?: string; onlyIfFollowing?: boolean }) {
+  return <Follow {...rest} label="follow" check={() => api.checkFollowing(slug)} change={(on) => (on ? api.followNovel(slug) : api.unfollowNovel(slug))} />;
+}
+
+export function FollowWriterButton({ username, name, className }: { username: string; name: string; className?: string }) {
+  const { user } = useAuth();
+  const { t } = useI18n();
+  if (user?.username === username) return null;
+  return <Follow label="followWriter" className={className} explain={t('followedWriter', { name })} check={() => api.checkFollowingAuthor(username)} change={(on) => api.setFollowAuthor(username, on)} />;
 }

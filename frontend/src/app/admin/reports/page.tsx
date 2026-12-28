@@ -1,91 +1,86 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-
-import { api } from '@/lib/api';
-import type { Report } from '@/lib/types';
+import Link from 'next/link';
+import { useState } from 'react';
+import { useI18n } from '@/components/I18nProvider';
+import { LoadFailed } from '@/components/LoadFailed';
+import { ReasonDialog, SUSPEND_NOTE, TAKE_DOWN_NOTE } from '@/components/Reasons';
 import { useToast } from '@/components/Toast';
+import { useLoad } from '@/components/useLoad';
+import { api } from '@/lib/api';
+import { formatDay } from '@/lib/dates';
+import { errorText } from '@/lib/errors';
+import type { Report } from '@/lib/types';
+import { reasonText } from '@/lib/utils';
+
+const STATUS: Record<string, string> = { pending: 'Waiting', resolved: 'Handled', dismissed: 'Nothing wrong' };
+const KINDS: Record<string, string> = { novel: 'Story', chapter: 'Chapter', comment: 'Comment', review: 'Review', user: 'Person' };
 
 export default function AdminReportsPage() {
+  const { t } = useI18n();
   const { toast } = useToast();
-  const [reports, setReports] = useState<Report[]>([]);
-  const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('pending');
+  const [deciding, setDeciding] = useState<Report | null>(null);
+  const { data: reports, error, reload } = useLoad(filter, async () => (await api.getAdminReports(filter)).data ?? []);
 
-  const loadReports = async (status = filter) => {
-    setLoading(true);
+  const decide = async (report: Report, action: string, status: string, reason?: string) => {
+    setDeciding(null);
     try {
-      const result = await api.getAdminReports(status);
-      setReports(result.data || []);
+      await api.updateAdminReport(report.id, { action, status, reason });
+      toast('Done', 'success');
+      await reload();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to load reports', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadReports();
-  }, [filter]);
-
-  const actOnReport = async (report: Report, action: string, status?: string) => {
-    try {
-      await api.updateAdminReport(report.id, { action, status, reason: report.reason });
-      toast('Report updated', 'success');
-      await loadReports();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to update report', 'error');
+      toast(errorText(err, t), 'error');
     }
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div>
-          <p className="text-xs uppercase tracking-[0.2em] text-[var(--text-muted)] mb-2">Moderation</p>
-          <h1 className="text-3xl font-bold">Reports</h1>
-        </div>
-        <select value={filter} onChange={(e) => setFilter(e.target.value)} className="px-4 py-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-color)] outline-none focus:border-brand-500">
-          <option value="pending">Pending</option>
-          <option value="resolved">Resolved</option>
-          <option value="dismissed">Dismissed</option>
+    <>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-display text-3xl font-extrabold">Reports</h1>
+        <select value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Which reports" className="field w-auto">
+          {Object.entries(STATUS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           <option value="all">All</option>
         </select>
       </div>
 
-      {loading ? (
-        <div className="card p-6">Loading reports…</div>
-      ) : reports.length === 0 ? (
-        <div className="card p-6 text-[var(--text-muted)]">No reports found for this filter.</div>
-      ) : (
-        <div className="space-y-4">
+      {!reports ? (error ? <LoadFailed onRetry={reload} /> : <div className="h-96 animate-pulse rounded-lg bg-[var(--bg-secondary)]" />) : (
+        <ul className="space-y-4">
           {reports.map((report) => (
-            <div key={report.id} className="card p-5 space-y-4">
-              <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
-                <div>
-                  <p className="text-sm font-semibold">{report.target_type} · {report.reason}</p>
-                  <p className="text-xs text-[var(--text-muted)] mt-1">Reporter: {report.reporter_display_name || report.reporter_username || report.reporter_id}</p>
-                  <p className="text-xs text-[var(--text-muted)]">Target ID: {report.target_id}</p>
-                </div>
-                <span className="text-xs uppercase tracking-[0.2em] text-[var(--text-muted)]">{report.status}</span>
+            <li key={report.id} className="card space-y-3 p-5">
+              <div>
+                <p className="font-semibold">{KINDS[report.target_type] ?? report.target_type}: {reasonText(report.reason, t)}</p>
+                <p className="text-sm text-[var(--text-muted)]">
+                  Reported by {report.reporter_username ? `@${report.reporter_username}` : 'somebody whose account is deleted'} on {formatDay(report.created_at)}{report.status !== 'pending' && ` · ${STATUS[report.status] ?? report.status}`}
+                </p>
               </div>
-
-              {report.details && <p className="text-sm text-[var(--text-secondary)]">{report.details}</p>}
-
+              {report.target_preview && <blockquote className="break-words border-l-2 border-[var(--border-color)] pl-3 text-sm">{report.target_preview}</blockquote>}
+              {report.details && <p className="break-words text-sm text-[var(--text-secondary)]">{report.details}</p>}
+              {report.target_link
+                ? <Link href={report.target_link} target="_blank" className="link inline-block text-sm">Open what was reported</Link>
+                : <p className="text-sm text-[var(--text-secondary)]">This has been deleted since it was reported.</p>}
               <div className="flex flex-wrap gap-2">
-                {(report.target_type === 'comment' || report.target_type === 'review') && (
-                  <button onClick={() => actOnReport(report, 'hide', 'resolved')} className="btn-primary text-sm">Hide</button>
+                {report.target_link && ['comment', 'review'].includes(report.target_type) && (
+                  <button onClick={() => decide(report, 'hide', 'resolved')} className="btn-primary text-sm">Hide</button>
                 )}
-                {report.target_type === 'user' && (
-                  <button onClick={() => actOnReport(report, 'suspend', 'resolved')} className="btn-primary text-sm">Suspend user</button>
+                {report.target_link && ['novel', 'user'].includes(report.target_type) && (
+                  <button onClick={() => setDeciding(report)} className="btn-primary text-sm">{report.target_type === 'novel' ? 'Take down' : 'Suspend'}</button>
                 )}
-                <button onClick={() => actOnReport(report, 'resolve', 'resolved')} className="btn-secondary text-sm">Resolve</button>
-                <button onClick={() => actOnReport(report, 'dismiss', 'dismissed')} className="btn-secondary text-sm">Dismiss</button>
+                <button onClick={() => decide(report, 'resolve', 'resolved')} className="btn-secondary text-sm">Handled another way</button>
+                <button onClick={() => decide(report, 'dismiss', 'dismissed')} className="btn-secondary text-sm">Nothing wrong</button>
               </div>
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
-    </div>
+      {deciding && (
+        <ReasonDialog
+          title={deciding.target_type === 'novel' ? `Take down “${deciding.target_preview}”?` : `Suspend ${deciding.target_preview}?`}
+          note={deciding.target_type === 'novel' ? TAKE_DOWN_NOTE : SUSPEND_NOTE} button={deciding.target_type === 'novel' ? 'Take down' : 'Suspend'} reported={deciding.reason}
+          onChoose={(reason) => decide(deciding, deciding.target_type === 'novel' ? 'hide' : 'suspend', 'resolved', reason)} onClose={() => setDeciding(null)}
+        />
+      )}
+      {reports?.length === 0 && <p className="py-8 text-[var(--text-muted)]">{filter === 'pending' ? 'No reports are waiting.' : 'No reports found.'}</p>}
+    </>
   );
 }

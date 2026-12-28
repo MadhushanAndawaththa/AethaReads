@@ -9,6 +9,20 @@ function TestToastTrigger({ message, variant }: { message: string; variant?: 'su
 }
 
 describe('ToastProvider', () => {
+  it('offers one thing to do about the message', async () => {
+    const user = userEvent.setup();
+    const undo = vi.fn();
+    const Trigger = () => {
+      const { toast } = useToast();
+      return <button onClick={() => toast('Taken off the list', 'success', { label: 'Undo', onClick: undo })}>Remove</button>;
+    };
+    render(<ToastProvider><Trigger /></ToastProvider>);
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    await user.click(await screen.findByRole('button', { name: 'Undo' }));
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Taken off the list')).not.toBeInTheDocument();
+  });
+
   it('renders a toast when toast() is called', async () => {
     const user = userEvent.setup();
     render(
@@ -19,15 +33,14 @@ describe('ToastProvider', () => {
 
     await user.click(screen.getByRole('button', { name: 'Show Toast' }));
 
-    expect(await screen.findByRole('alert')).toBeInTheDocument();
-    expect(screen.getByText('Hello world')).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent('Hello world');
   });
 
   it('dismisses toast when dismiss button is clicked', async () => {
     const user = userEvent.setup();
     render(
       <ToastProvider>
-        <TestToastTrigger message="Dismiss me" />
+        <TestToastTrigger message="Dismiss me" variant="error" />
       </ToastProvider>,
     );
 
@@ -35,7 +48,7 @@ describe('ToastProvider', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Dismiss notification' }));
+    await user.click(screen.getByRole('button', { name: 'Close' }));
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   });
 
@@ -44,7 +57,7 @@ describe('ToastProvider', () => {
 
     render(
       <ToastProvider>
-        <TestToastTrigger message="Auto gone" />
+        <TestToastTrigger message="Auto gone" variant="error" />
       </ToastProvider>,
     );
 

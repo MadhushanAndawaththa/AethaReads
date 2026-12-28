@@ -1,47 +1,31 @@
+import type { MessageKey } from './i18n';
+
 export type ChapterPublicationStatus = 'draft' | 'published' | 'scheduled';
 
-const suspiciousHTMLPattern = /<\s*(script|iframe|object|embed|form|input|button|style|link|meta)|on[a-z]+\s*=|javascript:/i;
-const markdownNoisePattern = /[>#*_~\-\[\]()!`]/g;
+export const MAX_CHAPTER_LETTERS = 200_000;
 
-function hasMeaningfulContent(content: string) {
-  const cleaned = content.replace(suspiciousHTMLPattern, ' ').replace(markdownNoisePattern, ' ').replace(/\s+/g, '');
-  return cleaned.length >= 20;
-}
+// The same rules as validateChapterSubmission in the backend, for a quicker answer.
+const htmlPattern = /<\/?(script|iframe|object|embed|form|input|button|style|link|meta)[\s/>]/i;
+const markdownNoisePattern = /[>#*_~\-[\]()!`\s]/g;
 
-export function getChapterEditorialError(options: {
+/** What is wrong with a chapter, or null when it can be saved. */
+export function getChapterEditorialError({ title, content, status, publishAt }: {
   title: string;
   content: string;
   status: ChapterPublicationStatus;
   publishAt?: string;
-}) {
-  const title = options.title.trim();
-  const content = options.content.trim();
+}): MessageKey | null {
+  if (!title.trim() || !content.trim()) return 'chapterNeedsText';
+  if ([...content].length > MAX_CHAPTER_LETTERS) return 'chapterTooLong';
+  if (status === 'draft') return null;
 
-  if (!title || !content) {
-    return 'Title and content are required';
+  if (htmlPattern.test(content)) return 'chapterHasHtml';
+  if ([...content.replace(markdownNoisePattern, '')].length < 20) return 'chapterTooShort';
+
+  if (status === 'scheduled') {
+    const time = publishAt ? new Date(publishAt).getTime() : NaN;
+    if (Number.isNaN(time)) return 'chapterNeedsTime';
+    if (time <= Date.now()) return 'chapterTimePast';
   }
-
-  if (options.status === 'published' || options.status === 'scheduled') {
-    if (suspiciousHTMLPattern.test(content)) {
-      return 'Remove pasted HTML like scripts, forms, iframes, or inline handlers before publishing';
-    }
-    if (!hasMeaningfulContent(content)) {
-      return 'Published chapters need more meaningful content before they can go live';
-    }
-  }
-
-  if (options.status === 'scheduled') {
-    if (!options.publishAt) {
-      return 'Choose a publish date and time for scheduled chapters';
-    }
-    const timestamp = new Date(options.publishAt).getTime();
-    if (Number.isNaN(timestamp)) {
-      return 'Choose a valid publish date and time';
-    }
-    if (timestamp <= Date.now()) {
-      return 'Scheduled publish time must be in the future';
-    }
-  }
-
-  return '';
+  return null;
 }

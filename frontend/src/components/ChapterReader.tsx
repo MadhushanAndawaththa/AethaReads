@@ -1,562 +1,338 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import type { ChapterReadResponse, ReadingSettings, ReadingTheme } from '@/lib/types';
-import { getReadingSettingsFromStorage, saveReadingSettings, DEFAULT_READING_SETTINGS } from '@/lib/utils';
-import { CommentSection } from './CommentSection';
-import { TranslateButton, type TranslationLang } from './TranslateButton';
-import { useAuth } from './AuthProvider';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { sanitizeChapterHtml } from '@/lib/security';
+import { LOCALE_NAMES } from '@/lib/i18n';
+import { holdPlace } from '@/lib/paragraphs';
+import { countRead } from '@/lib/readCount';
+import { canSpeak } from '@/lib/speech';
+import { translateHtml, translationTargets, type TranslationLang } from '@/lib/translate';
+import { fitsPicture } from '@/lib/quote';
+import type { ChapterReadResponse, ReadingSettings, ReadingTheme } from '@/lib/types';
+import { DEFAULT_READING_SETTINGS, getReadingSettingsFromStorage, readingTime, saveReadingSettings, warningName } from '@/lib/utils';
+import { useAuth } from './AuthProvider';
+import { CommentSection } from './CommentSection';
+import { EndOfStory } from './EndOfStory';
+import { Choice, Option } from './Header';
+import { HeartButton } from './HeartButton';
+import { Icon } from './Icon';
+import { useI18n } from './I18nProvider';
+import { ListenBar } from './ListenBar';
+import { LoadFailed } from './LoadFailed';
+import { QuoteDialog } from './QuoteDialog';
+import { ReportButton } from './ReportButton';
+import { SaveButton } from './SaveButton';
+import { SelectionBar } from './SelectionBar';
+import { ShareButton } from './ShareButton';
+import { useTheme } from './ThemeProvider';
+import { useToast } from './Toast';
+import { useLoad } from './useLoad';
+import { useReadingPosition } from './useReadingPosition';
 
-interface ChapterReaderProps {
-  data: ChapterReadResponse;
-}
+const READ_AFTER_MS = 10_000;
+const TOP_BAR = 64;
+const translationKey = (slug: string) => `aetha-translation-${slug}`;
 
-const TRANSLATION_STORAGE_KEY = (slug: string) => `aetha-translation-${slug}`;
+// Set when listening goes on from one chapter to the next, which is a new page.
+let keepListening = false;
 
-export function ChapterReader({ data }: ChapterReaderProps) {
-  const { chapter, novel_title, novel_slug, prev_chapter, next_chapter, total_chapters } = data;
+// Mounted with key={chapter.id}, so every chapter starts from fresh state.
+export function ChapterReader({ data }: { data: ChapterReadResponse }) {
+  const { chapter, novel_title: novelTitle, novel_slug: slug, novel_language: language, prev_chapter: prev, next_chapter: next, total_chapters: total } = data;
+  const number = chapter.chapter_number;
+  // One text that is a whole work goes by the title of the work, and there is nowhere to turn to.
+  const { one_part: onePart, author, author_username: username } = data;
+  const title = onePart ? novelTitle : chapter.title;
+  const path = `/novel/${slug}/${number}`;
   const { user } = useAuth();
+  const { t, locale } = useI18n();
+  const { theme, setTheme } = useTheme();
+  const { toast } = useToast();
   const router = useRouter();
 
   const [settings, setSettings] = useState<ReadingSettings>(DEFAULT_READING_SETTINGS);
-  const [showControls, setShowControls] = useState(true);
-  const [showSettings, setShowSettings] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const [bars, setBars] = useState(true);
+  const [panel, setPanel] = useState<'settings' | 'chapters' | null>(null);
   const [showComments, setShowComments] = useState(false);
-  const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // ── Translation state ───────────────────────────────────────────────
-  const sanitizedContent = sanitizeChapterHtml(chapter.content);
-  const [translationLang, setTranslationLang] = useState<TranslationLang>('original');
-  const [displayContent, setDisplayContent] = useState(sanitizedContent);
+  const [html, setHtml] = useState(chapter.content);
+  const [shown, setShown] = useState<TranslationLang>('original');
   const [translating, setTranslating] = useState(false);
-
-  // Core translation function — operates on HTML string, stores result in state
-  const performTranslation = useCallback(async (
-    targetLang: TranslationLang,
-    originalHtml: string,
-    sourceLang: 'en' | 'si' | 'bilingual',
-  ) => {
-    if (targetLang === 'original') {
-      setDisplayContent(originalHtml);
-      setTranslationLang('original');
-      return;
-    }
-    // Same language as source — no translation needed
-    if ((sourceLang === 'en' && targetLang === 'en') || (sourceLang === 'si' && targetLang === 'si')) {
-      setDisplayContent(originalHtml);
-      setTranslationLang(targetLang);
-      return;
-    }
-
-    setTranslating(true);
-    setTranslationLang(targetLang);
-
-    try {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(originalHtml, 'text/html');
-      const paragraphs = Array.from(doc.querySelectorAll('p')).filter(p => p.textContent?.trim());
-      const apiSourceLang = sourceLang === 'bilingual' ? 'auto' : sourceLang;
-
-      if (paragraphs.length > 0) {
-        await Promise.all(
-          paragraphs.map(async (p) => {
-            const text = p.textContent || '';
-            const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${apiSourceLang}&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`;
-            const res = await fetch(url);
-            if (!res.ok) throw new Error('Translation fetch failed');
-            const result = await res.json();
-            p.textContent = (result[0] as Array<[string]>).map((s) => s[0]).join('');
-            if (targetLang === 'si') {
-              p.classList.add('sinhala-text');
-            } else {
-              p.classList.remove('sinhala-text');
-            }
-          })
-        );
-        setDisplayContent(sanitizeChapterHtml(doc.body.innerHTML));
-      } else {
-        // Fallback for plain-text content with no <p> tags
-        const fullText = doc.body.textContent || '';
-        if (fullText.trim()) {
-          const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${apiSourceLang}&tl=${targetLang}&dt=t&q=${encodeURIComponent(fullText)}`;
-          const res = await fetch(url);
-          if (!res.ok) throw new Error('Translation fetch failed');
-          const result = await res.json();
-          const translatedText = (result[0] as Array<[string]>).map((s: [string]) => s[0]).join('');
-          const paragraph = doc.createElement('p');
-          paragraph.textContent = translatedText;
-          if (targetLang === 'si') {
-            paragraph.classList.add('sinhala-text');
-          }
-          doc.body.innerHTML = '';
-          doc.body.appendChild(paragraph);
-          setDisplayContent(sanitizeChapterHtml(doc.body.innerHTML));
-        }
-      }
-    } catch {
-      // Revert to original on failure
-      setDisplayContent(originalHtml);
-      setTranslationLang('original');
-    } finally {
-      setTranslating(false);
-    }
-  }, []);
-
-  // User-facing translate handler — saves preference to localStorage
-  const handleTranslate = useCallback(async (targetLang: TranslationLang) => {
-    try {
-      localStorage.setItem(TRANSLATION_STORAGE_KEY(novel_slug), targetLang);
-    } catch {}
-    await performTranslation(targetLang, sanitizedContent, data.novel_language);
-  }, [novel_slug, sanitizedContent, data.novel_language, performTranslation]);
-
-  // On chapter change: reset display content and auto-apply saved preference
-  useEffect(() => {
-    if (!mounted) return;
-    setDisplayContent(sanitizedContent);
-    setTranslationLang('original');
-    try {
-      const saved = localStorage.getItem(TRANSLATION_STORAGE_KEY(novel_slug)) as TranslationLang | null;
-      if (saved && saved !== 'original') {
-        performTranslation(saved, sanitizedContent, data.novel_language);
-      }
-    } catch {}
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapter.id, mounted]);
-  // ────────────────────────────────────────────────────────────────────
+  const [speaks, setSpeaks] = useState(false);
+  const [listening, setListening] = useState<'here' | 'top' | null>(null);
+  const [picture, setPicture] = useState('');
+  const textRef = useRef<HTMLDivElement>(null);
+  const commentsRef = useRef<HTMLDivElement>(null);
+  const done = useReadingPosition(textRef, data);
+  // The same object as long as the text is the same. With a new one, React writes the whole
+  // text again, which drops what the reader has selected and the mark of the paragraph being read.
+  const markup = useMemo(() => ({ __html: html }), [html]);
+  const textLanguage = shown !== 'original' ? shown : language === 'bilingual' ? undefined : language;
 
   useEffect(() => {
-    setMounted(true);
     setSettings(getReadingSettingsFromStorage());
+    setSpeaks(canSpeak());
+    if (window.location.hash === '#comments') setShowComments(true);
+    if (keepListening) {
+      keepListening = false;
+      setListening('top');
+    }
   }, []);
 
-  // Apply theme class to document
-  useEffect(() => {
-    if (!mounted) return;
-    const root = document.documentElement;
-    root.classList.remove('light', 'dark', 'sepia');
-    root.classList.add(settings.theme);
-  }, [settings.theme, mounted]);
+  const change = (partial: Partial<ReadingSettings>) => setSettings((old) => {
+    const updated = { ...old, ...partial };
+    saveReadingSettings(updated);
+    return updated;
+  });
 
-  const updateSettings = useCallback((partial: Partial<ReadingSettings>) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...partial };
-      saveReadingSettings(next);
-      return next;
-    });
+  // ── Translation ──────────────────────────────────────────
+  // Another choice, or leaving the page, makes a translation that is on its way worthless.
+  const round = useRef(0);
+  useEffect(() => () => { round.current += 1; }, []);
+  const backToPlace = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    backToPlace.current?.();
+    backToPlace.current = null;
+  }, [html]);
+
+  const translate = useCallback(async (target: TranslationLang) => {
+    const mine = ++round.current;
+    setTranslating(target !== 'original');
+    try {
+      const text = target === 'original' ? chapter.content : await translateHtml(chapter.content, language, target);
+      if (mine !== round.current) return;
+      if (textRef.current) backToPlace.current = holdPlace(textRef.current, TOP_BAR);
+      setHtml(text);
+      setShown(target);
+      try { localStorage.setItem(translationKey(slug), target); } catch {}
+    } catch {
+      if (mine === round.current) toast(t('translateFailed'), 'error');
+    } finally {
+      if (mine === round.current) setTranslating(false);
+    }
+  }, [slug, chapter.content, language, toast, t]);
+
+  // Someone reading a translation keeps it in the next chapter.
+  useEffect(() => {
+    let saved: string | null = null;
+    try { saved = localStorage.getItem(translationKey(slug)); } catch {}
+    const target = translationTargets(language).find((code) => code === saved);
+    if (target) translate(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-hide controls on scroll
+  // Count a read once somebody has really had the chapter in front of them for a while. It
+  // may have been opened in another tab, to be read later.
+  const guest = !user;
   useEffect(() => {
-    let lastY = window.scrollY;
-    let ticking = false;
-
-    const handleScroll = () => {
-      if (!ticking) {
-        window.requestAnimationFrame(() => {
-          const currentY = window.scrollY;
-          if (currentY > lastY && currentY > 100) {
-            setShowControls(false);
-            setShowSettings(false);
-          } else if (currentY < lastY) {
-            setShowControls(true);
-          }
-          lastY = currentY;
-          ticking = false;
-        });
-        ticking = true;
-      }
+    let timer: ReturnType<typeof setTimeout>;
+    const watch = () => {
+      clearTimeout(timer);
+      if (document.visibilityState !== 'visible') return;
+      timer = setTimeout(() => {
+        document.removeEventListener('visibilitychange', watch);
+        countRead(chapter.id, slug, number, guest);
+      }, READ_AFTER_MS);
     };
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
-
-  // Keyboard shortcuts
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return;
-      if (e.key === 'ArrowLeft' && prev_chapter) {
-        router.push(`/novel/${novel_slug}/${prev_chapter}`);
-      } else if (e.key === 'ArrowRight' && next_chapter) {
-        router.push(`/novel/${novel_slug}/${next_chapter}`);
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [prev_chapter, next_chapter, novel_slug, router]);
-
-  // Reading progress sync — throttled every 30 seconds
-  useEffect(() => {
-    if (!user || !mounted) return;
-
-    const syncProgress = () => {
-      const scrollableHeight = document.body.scrollHeight - window.innerHeight;
-      const scrollPosition = scrollableHeight > 0
-        ? Math.round((window.scrollY / scrollableHeight) * 100)
-        : 100;
-      api.updateProgress(novel_slug, chapter.chapter_number, Math.min(scrollPosition, 100)).catch(() => {});
-    };
-
-    const handleScroll = () => {
-      if (progressTimerRef.current) clearTimeout(progressTimerRef.current);
-      progressTimerRef.current = setTimeout(syncProgress, 30_000);
-    };
-
-    syncProgress();
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
+    watch();
+    document.addEventListener('visibilitychange', watch);
     return () => {
-      window.removeEventListener('scroll', handleScroll);
-      if (progressTimerRef.current) clearTimeout(progressTimerRef.current);
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', watch);
     };
-  }, [user, novel_slug, chapter.chapter_number, mounted]);
+  }, [chapter.id, slug, number, guest]);
 
-  const fontClass = settings.fontFamily === 'serif' ? 'font-reading' : 'font-sans';
-  const contentLangClass = translationLang === 'si' ? 'sinhala-text' : data.novel_language === 'si' ? 'sinhala-text' : '';
+  // ── Controls ─────────────────────────────────────────────
+  useEffect(() => {
+    let last = window.scrollY;
+    const onScroll = () => {
+      const y = window.scrollY;
+      if (Math.abs(y - last) < 8) return;
+      setBars(y < last || y < 80);
+      last = y;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
-  // Compact language label for top bar
-  const langLabel = translationLang === 'si' ? 'සිං' : translationLang === 'en' ? 'EN' : null;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (target.closest('input, textarea, select, dialog') || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key === 'Escape') setPanel(null);
+      if (event.key === 'ArrowLeft' && prev) router.push(`/novel/${slug}/${prev}`);
+      if (event.key === 'ArrowRight' && next) router.push(`/novel/${slug}/${next}`);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [prev, next, slug, router]);
+
+  const stopListening = useCallback(() => setListening(null), []);
+  const chapterHeard = useCallback(() => {
+    setListening(null);
+    if (!next) return;
+    keepListening = true;
+    router.push(`/novel/${slug}/${next}`);
+  }, [next, slug, router]);
+
+  const openComments = () => {
+    setShowComments(!showComments);
+    if (!showComments) requestAnimationFrame(() => commentsRef.current?.scrollIntoView({ behavior: 'smooth' }));
+  };
+
+  const slider = (label: string, key: 'fontSize' | 'lineHeight' | 'maxWidth', min: number, max: number, step: number, className = '') => (
+    <label className={`block px-3 py-2 ${className}`}>
+      <span className="mb-1.5 flex justify-between text-xs text-[var(--text-muted)]"><span>{label}</span><span>{settings[key]}</span></span>
+      <input type="range" min={min} max={max} step={step} value={settings[key]} onChange={(event) => change({ [key]: Number(event.target.value) })} className="w-full accent-brand-600" />
+    </label>
+  );
+
+  const translations = (
+    <Choice label={t(translating ? 'translating' : 'translate')}>
+      {(['original', ...translationTargets(language)] as TranslationLang[]).map((code) => (
+        <Option key={code} on={shown === code} lang={code === 'original' ? undefined : code} disabled={translating && code !== 'original'} onClick={() => {
+          if (code === shown && !translating) return;
+          if (code !== 'original') api.countUse('translate');
+          translate(code);
+        }}>{code === 'original' ? t('original') : LOCALE_NAMES[code]}</Option>
+      ))}
+    </Choice>
+  );
+
+  const barStyle = 'fixed inset-x-0 z-40 bg-[var(--bg-primary)] border-[var(--border-color)] transition-transform duration-200';
+  const iconButton = 'flex h-11 w-11 items-center justify-center rounded-md hover:bg-[var(--bg-hover)]';
 
   return (
-    <div className="min-h-screen">
-      {/* Top bar */}
-      <div
-        className={`fixed top-0 left-0 right-0 z-50 bg-[var(--bg-primary)]/90 backdrop-blur-xl border-b border-[var(--border-color)] transition-transform duration-300 ${
-          showControls ? 'translate-y-0' : '-translate-y-full'
-        }`}
-      >
-        <div className="max-w-3xl mx-auto px-4 h-12 flex items-center justify-between gap-2">
-          <Link
-            href={`/novel/${novel_slug}`}
-            className="flex items-center gap-2 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors min-w-0"
-          >
-            <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-            <span className="truncate">{novel_title}</span>
+    <>
+      <div className={`${barStyle} top-0 border-b ${bars || panel ? '' : '-translate-y-full'}`}>
+        <div className="mx-auto flex h-14 max-w-4xl items-center gap-1 px-2">
+          <Link href={`/novel/${slug}`} className="flex min-w-0 flex-1 items-center gap-2 px-2 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+            <Icon name="back" /> <span className="truncate">{novelTitle}</span>
           </Link>
-
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Active translation badge */}
-            {langLabel && (
-              <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full bg-brand-600/20 text-brand-400 ${translationLang === 'si' ? 'sinhala-text' : ''}`}>
-                {langLabel}
-              </span>
-            )}
-            <button
-              onClick={() => setShowSettings(!showSettings)}
-              className="p-2 rounded-lg hover:bg-[var(--bg-secondary)] transition-colors"
-              aria-label="Reading settings"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
-              </svg>
-            </button>
-          </div>
+          {speaks && <button onClick={() => { setPanel(null); setListening(listening ? null : 'here'); }} aria-pressed={!!listening} aria-label={t('listen')} title={t('listen')} className={`${iconButton} ${listening ? 'text-[var(--accent)]' : ''}`}><Icon name="listen" /></button>}
+          {total > 1 && <button onClick={() => setPanel(panel === 'chapters' ? null : 'chapters')} aria-expanded={panel === 'chapters'} aria-label={t('chapters')} title={t('chapters')} className={iconButton}><Icon name="list" /></button>}
+          <button onClick={() => setPanel(panel === 'settings' ? null : 'settings')} aria-expanded={panel === 'settings'} aria-label={t('readingSettings')} title={t('readingSettings')} className={iconButton}><Icon name="text" /></button>
         </div>
+        <div className="h-0.5 bg-brand-600" style={{ width: `${done}%` }} />
       </div>
 
-      {/* Settings Panel */}
-      {showSettings && (
+      {panel && (
+        <>
+          <div className="fixed inset-0 z-40 bg-black/30" onClick={() => setPanel(null)} />
+          <div role="dialog" aria-label={t(panel === 'settings' ? 'readingSettings' : 'chapters')} className="card animate-slide-up safe-area-bottom fixed inset-x-0 bottom-0 z-50 max-h-[75vh] overflow-y-auto rounded-b-none p-2 shadow-xl md:inset-x-auto md:bottom-auto md:right-[max(1rem,calc(50vw-28rem))] md:top-16 md:w-80 md:rounded-b-lg">
+            {panel === 'settings' ? (
+              <>
+                <Choice label={t('theme')}>
+                  {([['light', 'themeLight'], ['dark', 'themeDark'], ['sepia', 'themeSepia']] as const).map(([name, key]) => (
+                    <Option key={name} on={theme === name} onClick={() => setTheme(name as ReadingTheme)}>{t(key)}</Option>
+                  ))}
+                </Choice>
+                {slider(t('textSize'), 'fontSize', 14, 32, 1)}
+                {slider(t('lineSpacing'), 'lineHeight', 1.4, 2.4, 0.1)}
+                {slider(t('width'), 'maxWidth', 520, 960, 20, 'hidden md:block')}
+                <Choice label={t('font')}>
+                  <Option on={settings.fontFamily === 'serif'} onClick={() => change({ fontFamily: 'serif' })}>{t('serif')}</Option>
+                  <Option on={settings.fontFamily === 'sans'} onClick={() => change({ fontFamily: 'sans' })}>{t('sans')}</Option>
+                </Choice>
+                {translations}
+              </>
+            ) : <Contents slug={slug} current={number} />}
+          </div>
+        </>
+      )}
+
+      <article className="mx-auto px-5 pb-10 pt-24" style={{ maxWidth: settings.maxWidth }}>
+        <header className="mb-10">
+          {!onePart && <p className="mb-1 text-sm text-[var(--text-muted)]">{t('chapterN', { n: number })} / {total} · {readingTime(chapter.word_count, t)}</p>}
+          <h1 className="font-display text-3xl font-extrabold leading-tight md:text-4xl">{title}</h1>
+          {onePart && (
+            <>
+              {chapter.title !== title && <p className="mt-1 text-lg font-semibold text-[var(--text-secondary)]">{chapter.title}</p>}
+              <p className="mt-2 text-[var(--text-secondary)]">
+                {username ? <Link href={`/user/${username}`} className="link">{author}</Link> : author}
+                <span className="text-sm text-[var(--text-muted)]"> · {readingTime(chapter.word_count, t)}</span>
+              </p>
+              {!!data.warnings?.length && <p className="mt-2 text-sm text-[var(--text-secondary)]"><strong>{t('contentWarnings')}:</strong> {data.warnings.map((warning) => warningName(warning, locale)).join(', ')}</p>}
+            </>
+          )}
+          {/* Offered where it is likely to be needed: the story is not in the language of the menus. */}
+          {(language !== locale || shown !== 'original') && <div className="-mx-3 mt-3 max-w-sm" aria-busy={translating}>{translations}</div>}
+          {shown !== 'original' && <p className="mt-2 text-sm text-[var(--text-muted)]">{t('machineNote')}</p>}
+        </header>
+
+        {/* The backend renders Markdown and strips every unsafe tag before storing this. */}
         <div
-          className={`fixed top-12 right-0 z-40 w-72 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-bl-xl shadow-2xl p-4 slide-in-right`}
-        >
-          <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-4">Reading Settings</p>
+          ref={textRef}
+          id="chapter-content"
+          lang={textLanguage}
+          onClick={() => { if (!listening && window.getSelection()?.isCollapsed !== false) setBars((on) => !on); }}
+          className={`reader-content ${settings.fontFamily === 'serif' ? 'font-reading' : 'font-sans'}`}
+          style={{ fontSize: settings.fontSize, lineHeight: settings.lineHeight }}
+          dangerouslySetInnerHTML={markup}
+        />
+      </article>
 
-          {/* Theme */}
-          <div className="mb-4">
-            <p className="text-xs text-[var(--text-secondary)] mb-2">Theme</p>
-            <div className="flex gap-2">
-              {(['light', 'dark', 'sepia'] as ReadingTheme[]).map((t) => (
-                <button
-                  key={t}
-                  onClick={() => updateSettings({ theme: t })}
-                  className={`flex-1 py-2 rounded-lg text-xs font-medium capitalize transition-all ${
-                    settings.theme === t
-                      ? 'bg-brand-600 text-white'
-                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:bg-[var(--border-color)]'
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
-          </div>
+      <div className="mx-auto max-w-[680px] px-5 pb-28 md:pb-16">
+        {chapter.author_note && (
+          <aside className="mb-6 rounded-lg bg-[var(--bg-secondary)] px-5 py-4">
+            <h2 className="mb-1 text-sm font-semibold text-[var(--text-muted)]">{t('authorNote')}</h2>
+            <p className="whitespace-pre-line break-words leading-relaxed">{chapter.author_note}</p>
+          </aside>
+        )}
+        <div className="actions mb-6">
+          <HeartButton chapterId={chapter.id} count={chapter.like_count} />
+          <button onClick={openComments} aria-expanded={showComments} className="btn-secondary"><Icon name="comment" className="h-4 w-4" /> <span>{t('comments')}{data.comment_count > 0 && <span className="ml-1.5 tabular-nums opacity-80">{data.comment_count}</span>}</span></button>
+          {/* Poems travel as pictures, so that comes first where the whole poem fits on one. The link is there too. */}
+          {data.novel_type === 'poetry' && shown === 'original' && fitsPicture(html)
+            ? <button onClick={() => setPicture(textRef.current?.innerText ?? '')} className="btn-secondary"><Icon name="share" className="h-4 w-4" /> {t('share')}</button>
+            : <ShareButton path={path} title={onePart ? `${title} – ${author}` : `${novelTitle}: ${title}`} />}
+          {/* A story has it on its own page, which readers of a single text do not pass. */}
+          {onePart && <SaveButton slug={slug} />}
+        </div>
+        <div className="flex gap-3">
+          {/* Phones have it in the bar at the bottom of the screen. */}
+          {prev && <Link href={`/novel/${slug}/${prev}`} rel="prev" className="btn-secondary hidden flex-1 py-3 md:inline-flex"><Icon name="back" className="h-4 w-4" /> {t('previous')}</Link>}
+          {next && <Link href={`/novel/${slug}/${next}`} rel="next" className="btn-primary flex-[2] py-3">{t('chapterN', { n: next })} <Icon name="forward" className="h-4 w-4" /></Link>}
+        </div>
+        {!next && <EndOfStory data={data} />}
+        <div ref={commentsRef} id="comments" className="scroll-mt-20">{showComments && <CommentSection chapterId={chapter.id} authorUsername={username} />}</div>
+        <p className="mt-10 text-center"><ReportButton targetType="chapter" targetId={chapter.id} /></p>
+      </div>
 
-          {/* Font Size */}
-          <div className="mb-4">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs text-[var(--text-secondary)]">Font Size</p>
-              <span className="text-xs text-[var(--text-muted)]">{settings.fontSize}px</span>
-            </div>
-            <input
-              type="range"
-              min={14}
-              max={28}
-              step={1}
-              value={settings.fontSize}
-              onChange={(e) => updateSettings({ fontSize: Number(e.target.value) })}
-              className="w-full accent-brand-500"
-            />
-          </div>
-
-          {/* Line Height */}
-          <div className="mb-4">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs text-[var(--text-secondary)]">Line Height</p>
-              <span className="text-xs text-[var(--text-muted)]">{settings.lineHeight.toFixed(1)}</span>
-            </div>
-            <input
-              type="range"
-              min={1.2}
-              max={2.4}
-              step={0.1}
-              value={settings.lineHeight}
-              onChange={(e) => updateSettings({ lineHeight: Number(e.target.value) })}
-              className="w-full accent-brand-500"
-            />
-          </div>
-
-          {/* Font Family */}
-          <div className="mb-4">
-            <p className="text-xs text-[var(--text-secondary)] mb-2">Font</p>
-            <div className="flex gap-2">
-              <button
-                onClick={() => updateSettings({ fontFamily: 'serif' })}
-                className={`flex-1 py-2 rounded-lg text-xs font-medium transition-all font-reading ${
-                  settings.fontFamily === 'serif'
-                    ? 'bg-brand-600 text-white'
-                    : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)]'
-                }`}
-              >
-                Serif
-              </button>
-              <button
-                onClick={() => updateSettings({ fontFamily: 'sans' })}
-                className={`flex-1 py-2 rounded-lg text-xs font-medium transition-all font-sans ${
-                  settings.fontFamily === 'sans'
-                    ? 'bg-brand-600 text-white'
-                    : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)]'
-                }`}
-              >
-                Sans
-              </button>
-            </div>
-          </div>
-
-          {/* Max Width */}
-          <div className="mb-4">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-xs text-[var(--text-secondary)]">Max Width</p>
-              <span className="text-xs text-[var(--text-muted)]">{settings.maxWidth}px</span>
-            </div>
-            <input
-              type="range"
-              min={500}
-              max={1000}
-              step={20}
-              value={settings.maxWidth}
-              onChange={(e) => updateSettings({ maxWidth: Number(e.target.value) })}
-              className="w-full accent-brand-500"
-            />
-          </div>
-
-          {/* Translation */}
-          <div className="pt-3 border-t border-[var(--border-color)]">
-            <p className="text-xs text-[var(--text-secondary)] mb-2">Translate</p>
-            <div className="flex flex-wrap gap-1.5">
-              {(['original', 'en', 'si'] as TranslationLang[]).map((lang) => (
-                <button
-                  key={lang}
-                  onClick={() => { handleTranslate(lang); }}
-                  disabled={translating || translationLang === lang}
-                  className={`text-xs px-2.5 py-1 rounded-md transition-colors ${lang === 'si' ? 'sinhala-text' : ''} ${
-                    translationLang === lang
-                      ? 'bg-brand-600 text-white'
-                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:bg-[var(--border-color)]'
-                  } disabled:opacity-50`}
-                >
-                  {lang === 'original' ? 'Original' : lang === 'si' ? 'සිංහල' : 'English'}
-                </button>
-              ))}
-              {translating && (
-                <div className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
-                  <div className="animate-spin rounded-full h-3 w-3 border-b border-brand-500" />
-                </div>
-              )}
-            </div>
+      {total > 1 && (
+        <div className={`${barStyle} safe-area-bottom bottom-0 border-t md:hidden ${bars ? '' : 'translate-y-full'}`}>
+          <div className="flex h-14 items-stretch text-sm font-semibold">
+            {prev ? <Link href={`/novel/${slug}/${prev}`} className="flex flex-1 items-center justify-center gap-1 text-[var(--text-secondary)]"><Icon name="back" className="h-4 w-4" /> {t('previous')}</Link> : <span className="flex-1" />}
+            <button onClick={() => setPanel('chapters')} className="px-4 tabular-nums text-[var(--text-muted)]">{number} / {total}</button>
+            {next ? <Link href={`/novel/${slug}/${next}`} className="flex flex-1 items-center justify-center gap-1 text-[var(--accent)]">{t('next')} <Icon name="forward" className="h-4 w-4" /></Link> : <span className="flex-1" />}
           </div>
         </div>
       )}
 
-      {/* Chapter Content */}
-      <article
-        className="mx-auto px-4 pt-20 pb-24"
-        style={{ maxWidth: `${settings.maxWidth}px` }}
-        onClick={() => {
-          setShowControls((prev) => !prev);
-          setShowSettings(false);
-        }}
-      >
-        {/* Chapter heading */}
-        <header className="mb-6 text-center">
-          <p className="text-xs text-[var(--text-muted)] mb-2">
-            Chapter {chapter.chapter_number} of {total_chapters}
-          </p>
-          <h1 className="text-xl md:text-2xl font-bold mb-2">
-            {chapter.title || `Chapter ${chapter.chapter_number}`}
-          </h1>
-          <p className="text-xs text-[var(--text-muted)] mb-4">
-            {chapter.word_count} words
-          </p>
-          {/* Inline translation selector — always visible at top of chapter */}
-          <div className="flex flex-wrap items-center justify-center gap-1.5 pt-3 border-t border-[var(--border-color)]" onClick={(e) => e.stopPropagation()}>
-            <svg className="w-3.5 h-3.5 text-[var(--text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
-            </svg>
-            {(['original', 'en', 'si'] as TranslationLang[]).map((lang) => (
-              <button
-                key={lang}
-                onClick={() => handleTranslate(lang)}
-                disabled={translating || translationLang === lang}
-                className={`text-xs px-2.5 py-1 rounded-full transition-colors ${lang === 'si' ? 'sinhala-text' : ''} ${
-                  translationLang === lang
-                    ? 'bg-brand-600 text-white'
-                    : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                } disabled:opacity-50`}
-              >
-                {lang === 'original' ? 'Original' : lang === 'si' ? 'සිංහල' : 'English'}
-              </button>
-            ))}
-            {translating && <div className="animate-spin rounded-full h-3 w-3 border-b border-brand-500" />}
-          </div>
-        </header>
+      {listening && <ListenBar key={shown} text={textRef} title={title} language={textLanguage} fromTop={listening === 'top'} onEnd={chapterHeard} onClose={stopListening} />}
+      <SelectionBar text={textRef} chapterId={chapter.id} path={path} novelTitle={novelTitle} author={author} canCorrect={shown === 'original' && !!username && user?.username !== username} />
+      {picture && <QuoteDialog quote={picture} title={title} author={author} path={path} text={textRef} onClose={() => setPicture('')} />}
+    </>
+  );
+}
 
-        {/* Content — rendered from state so React re-renders never revert translation */}
-        <div
-          id="chapter-content"
-          lang={translationLang === 'si' || (translationLang === 'original' && data.novel_language === 'si') ? 'si' : 'en'}
-          className={`reader-content ${fontClass} ${contentLangClass}`}
-          style={{
-            fontSize: `${settings.fontSize}px`,
-            lineHeight: settings.lineHeight,
-          }}
-          dangerouslySetInnerHTML={{ __html: displayContent }}
-        />
+function Contents({ slug, current }: { slug: string; current: number }) {
+  const { t } = useI18n();
+  const { data: chapters, error, reload } = useLoad(slug, async () => (await api.getNovelBySlug(slug)).chapters ?? []);
+  const currentRef = useRef<HTMLAnchorElement>(null);
+  useEffect(() => currentRef.current?.scrollIntoView({ block: 'center' }), [chapters]);
 
-        {/* Translation controls at bottom too for convenience */}
-        <TranslateButton
-          currentLang={translationLang}
-          translating={translating}
-          sourceLanguage={data.novel_language}
-          onTranslate={handleTranslate}
-        />
-
-        {/* End of chapter nav */}
-        <div className="mt-12 border-t border-[var(--border-color)] pt-8">
-          <div className="flex items-center gap-3">
-            {prev_chapter ? (
-              <Link
-                href={`/novel/${novel_slug}/${prev_chapter}`}
-                className="btn-secondary flex-1 text-center text-sm"
-              >
-                ← Previous
-              </Link>
-            ) : (
-              <div className="flex-1" />
-            )}
-
-            <Link
-              href={`/novel/${novel_slug}`}
-              className="px-3 py-2 rounded-lg text-sm text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-secondary)] transition-colors"
-              aria-label="Chapter list"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 10h16M4 14h16M4 18h16" />
-              </svg>
-            </Link>
-
-            {next_chapter ? (
-              <Link
-                href={`/novel/${novel_slug}/${next_chapter}`}
-                className="btn-primary flex-1 text-center text-sm"
-              >
-                Next →
-              </Link>
-            ) : (
-              <div className="flex-1 text-center text-sm text-[var(--text-muted)] py-2">
-                You&apos;re caught up!
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Comments toggle */}
-        <div className="mt-8 border-t border-[var(--border-color)] pt-4">
-          <button
-            onClick={() => setShowComments((v) => !v)}
-            className="flex items-center gap-2 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-            </svg>
-            {showComments ? 'Hide Comments' : 'Show Comments'}
-          </button>
-          {showComments && (
-            <CommentSection chapterId={chapter.id} />
-          )}
-        </div>
-      </article>
-
-      {/* Bottom floating nav (mobile) */}
-      <div
-        className={`fixed bottom-0 left-0 right-0 z-50 md:hidden bg-[var(--bg-primary)]/90 backdrop-blur-xl border-t border-[var(--border-color)] transition-transform duration-300 ${
-          showControls ? 'translate-y-0' : 'translate-y-full'
-        }`}
-      >
-        <div className="flex items-center h-14 px-2">
-          {prev_chapter ? (
-            <Link
-              href={`/novel/${novel_slug}/${prev_chapter}`}
-              className="flex-1 flex items-center justify-center gap-1 text-sm text-[var(--text-secondary)] active:text-brand-500"
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-              </svg>
-              Prev
-            </Link>
-          ) : (
-            <div className="flex-1" />
-          )}
-
-          <Link
-            href={`/novel/${novel_slug}`}
-            className="flex items-center justify-center px-4 text-sm text-[var(--text-muted)]"
-          >
-            {chapter.chapter_number} / {total_chapters}
-          </Link>
-
-          {next_chapter ? (
-            <Link
-              href={`/novel/${novel_slug}/${next_chapter}`}
-              className="flex-1 flex items-center justify-center gap-1 text-sm text-brand-500 font-medium active:text-brand-400"
-            >
-              Next
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-              </svg>
-            </Link>
-          ) : (
-            <div className="flex-1" />
-          )}
-        </div>
-      </div>
+  return (
+    <div className="min-h-40">
+      <p className="px-3 py-2 font-semibold">{t('chapters')}</p>
+      {!chapters && !!error && <LoadFailed onRetry={reload} />}
+      {chapters?.map(({ id, chapter_number: n, title }) => (
+        <Link key={id} ref={n === current ? currentRef : undefined} href={`/novel/${slug}/${n}`} prefetch={false} aria-current={n === current ? 'page' : undefined}
+          className={`flex gap-3 rounded px-3 py-2.5 text-sm hover:bg-[var(--bg-hover)] ${n === current ? 'font-semibold text-[var(--accent)]' : ''}`}>
+          <span className="w-6 text-right tabular-nums text-[var(--text-muted)]">{n}</span><span className="min-w-0 flex-1">{title}</span>
+        </Link>
+      ))}
     </div>
   );
 }

@@ -18,14 +18,13 @@ export default function AdminHealthPage() {
   }
 
   if (!health) {
-    return <div className="card p-6 text-red-300">Health check unavailable.</div>;
+    return <div className="card p-6 text-[var(--accent)]">Health check unavailable.</div>;
   }
 
   return (
     <div className="space-y-6">
       <div>
-        <p className="text-xs uppercase tracking-[0.2em] text-[var(--text-muted)] mb-2">Operations</p>
-        <h1 className="text-3xl font-bold">System Health</h1>
+        <h1 className="font-display text-3xl font-extrabold">System Health</h1>
       </div>
 
       <div className="grid gap-4 md:grid-cols-3">
@@ -41,7 +40,7 @@ function StatusCard({ label, ok, value }: { label: string; ok: boolean; value: s
   return (
     <div className="card p-5">
       <p className="text-xs uppercase tracking-[0.2em] text-[var(--text-muted)] mb-2">{label}</p>
-      <p className={`text-2xl font-bold ${ok ? 'text-green-300' : 'text-red-300'}`}>{value}</p>
+      <p className={`text-2xl font-bold ${ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-[var(--accent)]'}`}>{value}</p>
     </div>
   );
 }

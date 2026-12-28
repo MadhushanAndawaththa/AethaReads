@@ -1,13 +1,8 @@
 'use client';
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
+import { Dialog } from './Dialog';
+import { useI18n } from './I18nProvider';
 
 interface ConfirmOptions {
   message: string;
@@ -16,81 +11,32 @@ interface ConfirmOptions {
   danger?: boolean;
 }
 
-type ConfirmResolver = (confirmed: boolean) => void;
-
-interface ConfirmContextValue {
-  confirm: (opts: ConfirmOptions) => Promise<boolean>;
+interface Question extends ConfirmOptions {
+  answer: (confirmed: boolean) => void;
 }
 
-const ConfirmContext = createContext<ConfirmContextValue>({
+const ConfirmContext = createContext<{ confirm: (options: ConfirmOptions) => Promise<boolean> }>({
   confirm: () => Promise.resolve(false),
 });
 
-interface DialogState {
-  opts: ConfirmOptions;
-  resolve: ConfirmResolver;
-}
-
 export function ConfirmProvider({ children }: { children: ReactNode }) {
-  const [dialog, setDialog] = useState<DialogState | null>(null);
-  const resolverRef = useRef<ConfirmResolver | null>(null);
+  const { t } = useI18n();
+  const [question, setQuestion] = useState<Question | null>(null);
 
-  const confirm = useCallback((opts: ConfirmOptions): Promise<boolean> => {
-    return new Promise<boolean>((resolve) => {
-      resolverRef.current = resolve;
-      setDialog({ opts, resolve });
-    });
-  }, []);
-
-  const handleChoice = useCallback((confirmed: boolean) => {
-    resolverRef.current?.(confirmed);
-    setDialog(null);
-  }, []);
+  const confirm = useCallback((options: ConfirmOptions) => new Promise<boolean>((resolve) => {
+    setQuestion({ ...options, answer: (confirmed) => { resolve(confirmed); setQuestion(null); } });
+  }), []);
 
   return (
     <ConfirmContext.Provider value={{ confirm }}>
       {children}
-
-      {dialog && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-msg"
-          className="fixed inset-0 z-[300] flex items-center justify-center p-4"
-        >
-          {/* Backdrop */}
-          <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-            onClick={() => handleChoice(false)}
-          />
-
-          {/* Panel */}
-          <div className="relative bg-[var(--surface-2,#1a1a2e)] border border-[var(--border-color)] rounded-xl shadow-2xl p-6 w-full max-w-sm">
-            <p id="confirm-msg" className="text-[var(--text-primary)] text-base mb-6 leading-relaxed">
-              {dialog.opts.message}
-            </p>
-            <div className="flex justify-end gap-3">
-              <button
-                autoFocus
-                onClick={() => handleChoice(false)}
-                className="px-4 py-2 rounded-lg text-sm font-medium border border-[var(--border-color)]
-                  text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-              >
-                {dialog.opts.cancelLabel ?? 'Cancel'}
-              </button>
-              <button
-                onClick={() => handleChoice(true)}
-                className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  dialog.opts.danger
-                    ? 'bg-red-600 hover:bg-red-700 text-white'
-                    : 'bg-[var(--brand-500,#7c3aed)] hover:opacity-90 text-white'
-                }`}
-              >
-                {dialog.opts.confirmLabel ?? 'Confirm'}
-              </button>
-            </div>
+      {question && (
+        <Dialog title={question.message} onClose={() => question.answer(false)}>
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <button onClick={() => question.answer(false)} className="btn-secondary">{question.cancelLabel ?? t('cancel')}</button>
+            <button onClick={() => question.answer(true)} className={question.danger ? 'btn-primary !bg-red-700 hover:!bg-red-800' : 'btn-primary'}>{question.confirmLabel ?? t('done')}</button>
           </div>
-        </div>
+        </Dialog>
       )}
     </ConfirmContext.Provider>
   );

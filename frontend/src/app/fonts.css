@@ -1,0 +1,30 @@
+/* The fonts belong to the site: building it needs nothing from Google, and a visit tells Google nothing.
+   Browsers load a file only when the page shows one of its letters. A file that changes needs a new
+   name, because browsers keep these for a year. */
+
+/* Text of the site */
+@font-face { font-family: 'Noto Sans'; font-weight: 100 900; font-display: swap; src: url('/fonts/noto-sans-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Noto Sans'; font-weight: 100 900; font-display: swap; src: url('/fonts/noto-sans-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Noto Sans Sinhala'; font-weight: 100 900; font-display: swap; src: url('/fonts/noto-sans-sinhala.woff2') format('woff2'); unicode-range: U+0964-0965, U+0D81-0DF4, U+1CF2, U+200C-200D, U+25CC, U+111E1-111F4; }
+@font-face { font-family: 'Noto Sans Tamil'; font-weight: 100 900; font-display: swap; src: url('/fonts/noto-sans-tamil.woff2') format('woff2'); unicode-range: U+0964-0965, U+0B82-0BFA, U+200C-200D, U+20B9, U+25CC; }
+
+/* Text of the stories */
+@font-face { font-family: 'Noto Serif'; font-weight: 100 900; font-display: swap; src: url('/fonts/noto-serif-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Noto Serif'; font-weight: 100 900; font-display: swap; src: url('/fonts/noto-serif-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Noto Serif Sinhala'; font-weight: 100 900; font-display: swap; src: url('/fonts/noto-serif-sinhala.woff2') format('woff2'); unicode-range: U+0964-0965, U+0D81-0DF4, U+1CF2, U+200C-200D, U+25CC, U+111E1-111F4; }
+@font-face { font-family: 'Noto Serif Tamil'; font-weight: 100 900; font-display: swap; src: url('/fonts/noto-serif-tamil.woff2') format('woff2'); unicode-range: U+0964-0965, U+0B82-0BFA, U+200C-200D, U+20B9, U+25CC; }
+
+/* Titles */
+@font-face { font-family: 'Abhaya Libre'; font-weight: 700; font-display: swap; src: url('/fonts/abhaya-libre-sinhala-700.woff2') format('woff2'); unicode-range: U+0964-0965, U+0D81-0DF4, U+1CF2, U+200C-200D, U+25CC, U+111E1-111F4; }
+@font-face { font-family: 'Abhaya Libre'; font-weight: 700; font-display: swap; src: url('/fonts/abhaya-libre-latin-ext-700.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Abhaya Libre'; font-weight: 700; font-display: swap; src: url('/fonts/abhaya-libre-latin-700.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Abhaya Libre'; font-weight: 800; font-display: swap; src: url('/fonts/abhaya-libre-sinhala-800.woff2') format('woff2'); unicode-range: U+0964-0965, U+0D81-0DF4, U+1CF2, U+200C-200D, U+25CC, U+111E1-111F4; }
+@font-face { font-family: 'Abhaya Libre'; font-weight: 800; font-display: swap; src: url('/fonts/abhaya-libre-latin-ext-800.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Abhaya Libre'; font-weight: 800; font-display: swap; src: url('/fonts/abhaya-libre-latin-800.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+/* Its Tamil letters are a third taller than those of Abhaya Libre at the same size. */
+@font-face { font-family: 'Noto Serif Tamil Title'; font-weight: 100 900; font-display: swap; size-adjust: 80%; src: url('/fonts/noto-serif-tamil.woff2') format('woff2'); unicode-range: U+0964-0965, U+0B82-0BFA, U+200C-200D, U+20B9, U+25CC; }
+
+/* What stands there until a font has arrived takes the same room, so that nothing jumps. */
+@font-face { font-family: 'Noto Sans Fallback'; src: local('Arial'); ascent-override: 100.54%; descent-override: 27.56%; line-gap-override: 0%; size-adjust: 106.33%; }
+@font-face { font-family: 'Noto Serif Fallback'; src: local('Times New Roman'); ascent-override: 90.29%; descent-override: 24.75%; line-gap-override: 0%; size-adjust: 118.4%; }
+@font-face { font-family: 'Abhaya Libre Fallback'; src: local('Times New Roman'); ascent-override: 83.78%; descent-override: 33.9%; line-gap-override: 0%; size-adjust: 100.24%; }

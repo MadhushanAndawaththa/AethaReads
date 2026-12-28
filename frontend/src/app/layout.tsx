@@ -1,64 +1,36 @@
 import type { Metadata, Viewport } from 'next';
-import { SITE_NAME } from '@/lib/utils';
 import './globals.css';
-import { ThemeProvider } from '@/components/ThemeProvider';
-import { AuthProvider } from '@/components/AuthProvider';
-import { BottomNav } from '@/components/BottomNav';
-import { Header } from '@/components/Header';
-import { ToastProvider } from '@/components/Toast';
-import { ConfirmProvider } from '@/components/ConfirmDialog';
+import { Document } from '@/components/Document';
+import { getI18n } from '@/lib/i18n-server';
+import { SITE_NAME, siteUrl } from '@/lib/utils';
 
-export const metadata: Metadata = {
-  title: {
-    default: `${SITE_NAME} - Read & Write Web Novels`,
-    template: `%s | ${SITE_NAME}`,
-  },
-  description: 'Read and write web novels, light novels, and web fiction in English and Sinhala. A community for readers and authors with a clean, fast experience.',
-  keywords: ['web novel', 'light novel', 'read online', 'web fiction', 'novel reader', 'write novels', 'sinhala novels', 'sinhala web fiction', 'aetha reads'],
-  openGraph: {
-    type: 'website',
-    siteName: SITE_NAME,
-    title: `${SITE_NAME} - Read & Write Web Novels`,
-    description: 'Read and write web novels with a clean, fast community experience.',
-  },
-  robots: {
-    index: true,
-    follow: true,
-  },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { t } = await getI18n();
+  const title = `${SITE_NAME}: ${t('tagline')}`;
+  return {
+    metadataBase: new URL(siteUrl()),
+    title: { default: title, template: `%s | ${SITE_NAME}` },
+    description: t('siteDescription'),
+    applicationName: SITE_NAME,
+    // Without a title here, a shared link carries the title and the description of its own page.
+    openGraph: { type: 'website', siteName: SITE_NAME, images: ['/og.png'] },
+    twitter: { card: 'summary_large_image' },
+    icons: { icon: '/icon.svg', apple: '/icon-192.png' },
+    manifest: '/manifest.webmanifest',
+  };
+}
 
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 5,
+  viewportFit: 'cover',
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#ffffff' },
-    { media: '(prefers-color-scheme: dark)', color: '#0f0f17' },
+    { media: '(prefers-color-scheme: dark)', color: '#14110f' },
   ],
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
-  return (
-    <html lang="en" suppressHydrationWarning>
-      <body className="font-sans min-h-screen flex flex-col">
-        <ThemeProvider>
-          <AuthProvider>
-            <ToastProvider>
-              <ConfirmProvider>
-                <Header />
-                <main className="flex-1 pb-16 md:pb-0">
-                  {children}
-                </main>
-                <BottomNav />
-              </ConfirmProvider>
-            </ToastProvider>
-          </AuthProvider>
-        </ThemeProvider>
-      </body>
-    </html>
-  );
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const { locale, chosen } = await getI18n();
+  return <Document locale={locale} chosen={chosen} contactEmail={process.env.CONTACT_EMAIL}>{children}</Document>;
 }

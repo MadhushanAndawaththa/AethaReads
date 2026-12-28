@@ -1,64 +1,65 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-
-import { api } from '@/lib/api';
+import { Suspense, useEffect } from 'react';
 import { useAuth } from '@/components/AuthProvider';
+import { useI18n } from '@/components/I18nProvider';
+import { LoadFailed } from '@/components/LoadFailed';
+import { useLoad } from '@/components/useLoad';
+import { ResendButton } from '@/components/VerifyEmail';
+import { api, ApiError } from '@/lib/api';
+import { errorText } from '@/lib/errors';
+import { safeNext } from '@/lib/utils';
 
-function VerifyEmailContent() {
-  const searchParams = useSearchParams();
-  const { refreshUser } = useAuth();
-  const token = searchParams.get('token') ?? '';
-  const sent = searchParams.get('sent') === '1';
+/** Shown after signing up, and opened by the link in the email. */
+function VerifyEmail() {
+  const { t } = useI18n();
+  const { user, refreshUser } = useAuth();
+  const params = useSearchParams();
+  const token = params.get('token');
+  const { data: confirmed, error, reload } = useLoad(token ?? '', async () => {
+    if (!token) return false;
+    await api.verifyEmail(token);
+    return true;
+  });
+  const expired = error instanceof ApiError && error.code === 'link_expired';
+  const taken = error instanceof ApiError && error.code === 'email_taken';
+  useEffect(() => { if (confirmed) refreshUser(); }, [confirmed, refreshUser]);
 
-  const [status, setStatus] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
-  const [message, setMessage] = useState(sent ? 'Check your inbox for a verification link.' : 'Verify your email to unlock community features.');
-
-  useEffect(() => {
-    if (!token) {
-      return;
-    }
-
-    setStatus('verifying');
-    api.verifyEmail(token)
-      .then(async (result) => {
-        setStatus('success');
-        setMessage(result.message);
-        await refreshUser();
-      })
-      .catch((err) => {
-        setStatus('error');
-        setMessage(err instanceof Error ? err.message : 'Failed to verify email.');
-      });
-  }, [refreshUser, token]);
-
-  return (
-    <div className="min-h-[80vh] flex items-center justify-center px-4">
-      <div className="w-full max-w-md text-center space-y-5">
-        <div>
-          <h1 className="text-3xl font-bold">Verify your email</h1>
-          <p className="text-[var(--text-muted)] text-sm mt-2">This protects community features from spam and abuse.</p>
-        </div>
-
-        <div className={`rounded-2xl border px-5 py-4 text-sm ${status === 'error' ? 'border-red-500/20 bg-red-500/10 text-red-300' : status === 'success' ? 'border-green-500/20 bg-green-500/10 text-green-300' : 'border-[var(--border-color)] bg-[var(--bg-secondary)] text-[var(--text-secondary)]'}`}>
-          {status === 'verifying' ? 'Verifying…' : message}
-        </div>
-
-        <div className="flex flex-wrap justify-center gap-3">
-          <Link href="/settings" className="btn-secondary text-sm">Account settings</Link>
-          <Link href="/dashboard" className="btn-primary text-sm">Go to dashboard</Link>
-        </div>
+  // A link that no longer works may have been for another address than the one that counts.
+  if (error && (taken || (expired && user?.email_verified))) {
+    return (
+      <div className="mx-auto w-full max-w-sm px-4 py-16">
+        <h1 className="mb-3 font-display text-3xl font-extrabold leading-tight">{t('email')}</h1>
+        <p role="status" className="mb-6 break-words leading-relaxed text-[var(--text-secondary)]">{taken || !user ? errorText(error, t) : t('oldLink', { email: user.email })}</p>
+        <Link href="/settings#email" className="btn-secondary">{t('settings')}</Link>
       </div>
+    );
+  }
+
+  // The link may be opened on another device than the one that is waiting.
+  const done = confirmed || user?.email_verified;
+  const next = safeNext(params.get('next'));
+
+  if (error && !expired) return <div className="mx-auto max-w-sm px-4 py-20"><LoadFailed onRetry={reload} /></div>;
+  if (confirmed === undefined && !expired) return <div className="mx-auto max-w-sm px-4 py-20"><div className="h-32 animate-pulse rounded-lg bg-[var(--bg-secondary)]" /></div>;
+  return (
+    <div className="mx-auto w-full max-w-sm px-4 py-16">
+      <h1 className="mb-3 font-display text-3xl font-extrabold leading-tight">{t(done ? 'verifyDone' : 'verifyTitle')}</h1>
+      <p role="status" className="mb-6 leading-relaxed text-[var(--text-secondary)]">
+        {done ? t('emailConfirmed') : expired ? t('linkExpired') : t('verifyBody', { email: user?.email ?? t('email') })}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Link href={next} className={done ? 'btn-primary' : 'btn-secondary'}>{t(next.startsWith('/novel/') ? 'goBack' : next === '/write' ? 'startWriting' : 'startReading')}</Link>
+        {!done && (user ? <ResendButton /> : expired && <Link href="/auth/login?next=/settings" className="btn-primary">{t('signIn')}</Link>)}
+      </div>
+      {/* The address stands above, so this is where people see that they mistyped it. */}
+      {!done && user && <Link href="/settings#email" className="link mt-4 inline-block py-1 text-sm">{t('wrongAddress')}</Link>}
     </div>
   );
 }
 
 export default function VerifyEmailPage() {
-  return (
-    <Suspense>
-      <VerifyEmailContent />
-    </Suspense>
-  );
+  return <Suspense><VerifyEmail /></Suspense>;
 }

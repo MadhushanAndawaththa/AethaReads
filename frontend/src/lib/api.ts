@@ -1,5 +1,8 @@
+import { showsAdult } from './adult';
+import type { Locale, StoryLanguage } from './i18n';
 import type {
   Novel,
+  NovelType,
   NovelWithGenres,
   NovelDetailResponse,
   ChapterReadResponse,
@@ -19,13 +22,39 @@ import type {
   ValidatedCover,
   CurrentProfileResponse,
   Report,
-  AuditLog,
+  AuditEntry,
   HealthStatus,
   ContentWarning,
+  NovelUpdate,
+  RankedNovel,
+  RankingPeriod,
+  Award,
+  Challenge,
+  ChallengeEntry,
+  ReadingStreak,
+  ReadingList,
+  ReadingListPage,
+  ReviewByReader,
+  FollowedAuthor,
+  Correction,
+  NovelStats,
+  Usage,
+  UserProfile,
 } from './types';
 
-// Server-side fetcher: full URL so Next.js server (inside Docker) can reach the backend directly.
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
+// The Next.js server calls the backend directly over the private network. The browser
+// uses relative URLs, which the web server (or the Next.js rewrite) forwards.
+const API_BASE = typeof window === 'undefined' ? process.env.API_INTERNAL_URL || 'http://localhost:8080' : '';
+
+export class ApiError extends Error {
+  /** The status is 0 when no answer came at all. */
+  constructor(message: string, public status: number, public code = '') {
+    super(message);
+  }
+}
+
+const send = (url: string, options?: RequestInit): Promise<Response> =>
+  fetch(url, options).catch(() => { throw new ApiError('No connection', 0); });
 
 // CSRF token stored in memory. Set after every auth response (login/register/refresh/getMe).
 let csrfToken = '';
@@ -37,11 +66,9 @@ export function setCsrfToken(token: string) {
 let refreshPromise: Promise<boolean> | null = null;
 
 async function fetcher<T>(url: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${url}`, {
-    cache: 'no-store',
-  });
+  const res = await send(`${API_BASE}${url}`, { cache: 'no-store' });
   if (!res.ok) {
-    throw new Error(`API Error: ${res.status} ${res.statusText}`);
+    throw new ApiError(`API Error: ${res.status} ${res.statusText}`, res.status);
   }
   return res.json();
 }
@@ -51,7 +78,7 @@ async function fetcher<T>(url: string): Promise<T> {
 // next.config.js. This avoids both CORS issues and Docker hostname resolution.
 async function parseClientError(res: Response): Promise<Error> {
   const body = await res.json().catch(() => ({}));
-  return new Error(body.error || `API Error: ${res.status}`);
+  return new ApiError(body.error ?? `API Error: ${res.status}`, res.status, body.code);
 }
 
 function canRetryWithRefresh(url: string, retryAuth: boolean): boolean {
@@ -60,31 +87,48 @@ function canRetryWithRefresh(url: string, retryAuth: boolean): boolean {
     '/api/auth/login',
     '/api/auth/register',
     '/api/auth/refresh',
-    '/api/auth/logout',
   ].some((path) => url.startsWith(path));
 }
 
+/** Asks for a new session. False means that there is none; without an answer, nobody knows. */
 async function refreshSession(): Promise<boolean> {
-  if (!refreshPromise) {
-    refreshPromise = fetch('/api/auth/refresh', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+  refreshPromise ??= send('/api/auth/refresh', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+  })
+    .then(async (res) => {
+      if (res.status === 401 || res.status === 403) return false;
+      if (!res.ok) throw await parseClientError(res);
+      const body = await res.json().catch(() => ({}));
+      if (body.csrf_token) setCsrfToken(body.csrf_token);
+      return true;
     })
-      .then((res) => res.ok)
-      .catch(() => false)
-      .finally(() => {
-        refreshPromise = null;
-      });
-  }
-
+    .finally(() => { refreshPromise = null; });
   return refreshPromise;
 }
 
+// Asks who is signed in. The answer also brings the token that every change must carry.
+let checking: Promise<AuthResponse> | null = null;
+
+function checkSession(): Promise<AuthResponse> {
+  checking ??= authFetcher<AuthResponse>('/api/auth/me')
+    .then((answer) => {
+      if (answer.csrf_token) setCsrfToken(answer.csrf_token);
+      return answer;
+    })
+    .finally(() => { checking = null; });
+  return checking;
+}
+
 async function clientFetcher<T>(url: string, options?: RequestInit, retryAuth = true): Promise<T> {
-  const res = await fetch(url, {
+  // On a slow connection people press a button before the page knows who they are.
+  if (checking && options?.method && options.method !== 'GET') await checking.catch(() => {});
+  // Read the token on every attempt: refreshing the session issues a new one.
+  const res = await send(url, {
     credentials: 'include',
     ...options,
+    ...(csrfToken && { headers: { ...options?.headers, 'X-CSRF-Token': csrfToken } }),
   });
 
   if (res.status === 401 && canRetryWithRefresh(url, retryAuth)) {
@@ -101,42 +145,103 @@ async function clientFetcher<T>(url: string, options?: RequestInit, retryAuth = 
 }
 
 async function authFetcher<T>(url: string, options?: RequestInit): Promise<T> {
-  const csrfHeaders: Record<string, string> = csrfToken ? { 'X-CSRF-Token': csrfToken } : {};
-  return clientFetcher<T>(url, {
-    headers: { 'Content-Type': 'application/json', ...csrfHeaders, ...options?.headers },
-    ...options,
-  });
+  // A browser sets the multipart boundary itself, so uploads must not name a type.
+  const type: Record<string, string> = options?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
+  return clientFetcher<T>(url, { ...options, headers: { ...type, ...options?.headers } });
 }
+
+interface NovelInput {
+  id: string;
+  title: string;
+  description: string;
+  cover_url: string;
+  status?: string;
+  language: string;
+  novel_type: NovelType;
+  genre_ids: string[];
+  warning_ids: string[];
+  tags: string[];
+}
+
+export interface ChapterInput {
+  title: string;
+  content_md: string;
+  author_note: string;
+  status: string;
+  publish_at?: string;
+}
+
+type Params = Record<string, string | number | boolean | undefined>;
+
+/** "?a=1&b=2", or nothing. A switch that is on is sent as 1, one that is off not at all. */
+function query(params: Params): string {
+  const entries = Object.entries(params).filter(([, value]) => value !== undefined && value !== '' && value !== false);
+  const text = new URLSearchParams(entries.map(([key, value]) => [key, value === true ? '1' : String(value)])).toString();
+  return text && `?${text}`;
+}
+
+// Lists leave out stories for adults unless asked. In the browser the visitor's choice
+// is at hand; a page made on the server has to pass it.
+const withAdult = (params: Params): Params => ({ ...params, adult: params.adult ?? showsAdult() });
 
 export const api = {
   // ── Public Novels ────────────────
-  getNovels: (params?: {
+  getNovels: (params: {
     page?: number;
     per_page?: number;
     sort?: string;
     status?: string;
     genre?: string;
     language?: string;
-  }) => {
-    const searchParams = new URLSearchParams();
-    if (params?.page) searchParams.set('page', String(params.page));
-    if (params?.per_page) searchParams.set('per_page', String(params.per_page));
-    if (params?.sort) searchParams.set('sort', params.sort);
-    if (params?.status) searchParams.set('status', params.status);
-    if (params?.genre) searchParams.set('genre', params.genre);
-    if (params?.language) searchParams.set('language', params.language);
-    const qs = searchParams.toString();
-    return fetcher<PaginatedResponse<Novel>>(`/api/novels${qs ? `?${qs}` : ''}`);
-  },
+    type?: string;
+    tag?: string;
+    length?: string;
+    featured?: boolean;
+    adult?: boolean;
+  } = {}) =>
+    fetcher<PaginatedResponse<Novel>>(`/api/novels${query(withAdult(params))}`),
 
   getNovelBySlug: (slug: string) =>
-    fetcher<NovelDetailResponse>(`/api/novels/${slug}`),
+    fetcher<NovelDetailResponse>(`/api/novels/${encodeURIComponent(slug)}`),
+
+  getSimilar: (slug: string, adult?: boolean) =>
+    fetcher<{ data: Novel[] }>(`/api/novels/${encodeURIComponent(slug)}/similar${query(withAdult({ adult }))}`),
 
   getChapter: (slug: string, number: number) =>
-    fetcher<ChapterReadResponse>(`/api/novels/${slug}/chapters/${number}`),
+    fetcher<ChapterReadResponse>(`/api/novels/${encodeURIComponent(slug)}/chapters/${number}`),
 
-  search: (query: string) =>
-    clientFetcher<SearchResponse>(`/api/search?q=${encodeURIComponent(query)}`),
+  getUpdates: (params: { language?: string; page?: number; per_page?: number; adult?: boolean } = {}) =>
+    fetcher<{ data: NovelUpdate[] }>(`/api/updates${query(withAdult(params))}`),
+
+  getRankings: (params: { period?: RankingPeriod; language?: string; limit?: number; adult?: boolean } = {}) =>
+    fetcher<{ data: RankedNovel[] }>(`/api/rankings${query(withAdult(params))}`),
+
+  recordView: (slug: string, number: number) =>
+    fetch(`/api/novels/${slug}/chapters/${number}/view`, { method: 'POST', credentials: 'include', keepalive: true }),
+
+  /** Counts one use of a tool, without saying whose, so an editor can see which tools earn their place. */
+  countUse: (feature: 'listen' | 'quote' | 'offline' | 'translate' | 'import' | 'export') => {
+    fetch(`/api/use/${feature}`, { method: 'POST', keepalive: true }).catch(() => {});
+  },
+
+  getChallenges: () => fetcher<{ data: Challenge[] }>('/api/challenges'),
+
+  getChallenge: (slug: string) =>
+    fetcher<{ challenge: Challenge; entries: ChallengeEntry[] }>(`/api/challenges/${encodeURIComponent(slug)}`),
+
+  enterChallenge: (slug: string, novelId: string) =>
+    authFetcher<{ message: string }>(`/api/author/challenges/${slug}/enter`, {
+      method: 'POST', body: JSON.stringify({ novel_id: novelId }),
+    }),
+
+  /** Remembers the language somebody prefers, with or without an account. */
+  chooseLanguage: (choice: { language?: Locale; stories?: StoryLanguage }) =>
+    authFetcher<{ message: string }>('/api/language', { method: 'PUT', body: JSON.stringify(choice) }),
+
+  getConfig: () => fetcher<{ google_login: boolean }>('/api/config'),
+
+  search: (q: string) =>
+    clientFetcher<SearchResponse>(`/api/search${query(withAdult({ q }))}`),
 
   getGenres: () =>
     fetcher<{ data: Genre[] }>('/api/genres'),
@@ -163,8 +268,7 @@ export const api = {
   logout: () =>
     authFetcher<{ message: string }>('/api/auth/logout', { method: 'POST' }),
 
-  getMe: () =>
-    authFetcher<AuthResponse>('/api/auth/me'),
+  getMe: checkSession,
 
   forgotPassword: (email: string) =>
     authFetcher<{ message: string }>('/api/auth/forgot-password', {
@@ -193,19 +297,29 @@ export const api = {
   getMyNovels: () =>
     authFetcher<{ data: Novel[] }>('/api/author/novels'),
 
-  validateCover: (coverUrl: string) =>
-    authFetcher<ValidatedCover>('/api/author/covers/validate', {
-      method: 'POST', body: JSON.stringify({ cover_url: coverUrl }),
+  uploadCover: (file: File) => {
+    const body = new FormData();
+    body.append('cover', file);
+    return authFetcher<ValidatedCover>('/api/author/covers', { method: 'POST', body });
+  },
+
+  previewChapter: (contentMd: string) =>
+    authFetcher<{ content: string }>('/api/author/preview', {
+      method: 'POST', body: JSON.stringify({ content_md: contentMd }),
     }),
 
   getMyNovel: (id: string) =>
-    authFetcher<{ novel: NovelWithGenres }>(`/api/author/novels/${id}`),
+    authFetcher<{ novel: NovelWithGenres; pending_corrections: number }>(`/api/author/novels/${id}`),
 
-  createNovel: (data: {
-    title: string; description: string; cover_url: string;
-    status: string; language: string; novel_type: string; genre_ids: string[]; warning_ids?: string[];
-  }) =>
+  /** The id is made here, like that of a chapter. */
+  createNovel: (data: NovelInput) =>
     authFetcher<Novel>('/api/author/novels', {
+      method: 'POST', body: JSON.stringify(data),
+    }),
+
+  /** A short story or a poem, together with its text. */
+  createPiece: (data: NovelInput & { chapter: ChapterInput & { id: string } }) =>
+    authFetcher<Novel & { chapter: Chapter }>('/api/author/novels', {
       method: 'POST', body: JSON.stringify(data),
     }),
 
@@ -225,16 +339,34 @@ export const api = {
       method: 'POST', body: JSON.stringify(data),
     }),
 
-  createChapter: (novelId: string, data: {
-    title: string; content_md: string; status: string; publish_at?: string;
-  }) =>
+  getNovelStats: (id: string) =>
+    authFetcher<NovelStats>(`/api/author/novels/${id}/stats`),
+
+  /** The whole story as a Word file. */
+  exportNovel: async (id: string): Promise<Blob> => {
+    const get = () => send(`/api/author/novels/${id}/export`, { credentials: 'include' });
+    let res = await get();
+    if (res.status === 401 && (await refreshSession())) res = await get();
+    if (!res.ok) throw await parseClientError(res);
+    return res.blob();
+  },
+
+  getCorrections: (novelId: string) =>
+    authFetcher<{ data: Correction[] }>(`/api/author/novels/${novelId}/corrections`),
+
+  resolveCorrection: (id: string, action: 'apply' | 'done' | 'decline') =>
+    authFetcher<{ message: string }>(`/api/author/corrections/${id}`, { method: 'PUT', body: JSON.stringify({ action }) }),
+
+  /** The id is made here, so that sending a chapter again after a lost answer does not add it twice. */
+  createChapter: (novelId: string, id: string, data: ChapterInput) =>
     authFetcher<Chapter>(`/api/author/novels/${novelId}/chapters`, {
-      method: 'POST', body: JSON.stringify(data),
+      method: 'POST', body: JSON.stringify({ id, ...data }),
     }),
 
-  updateChapter: (chapterId: string, data: Record<string, unknown>) =>
+  /** `base` is the version that was changed (its updated_at). If the site has a newer one, it answers 409. */
+  updateChapter: (chapterId: string, base: string, data: ChapterInput) =>
     authFetcher<Chapter>(`/api/author/chapters/${chapterId}`, {
-      method: 'PUT', body: JSON.stringify(data),
+      method: 'PUT', body: JSON.stringify({ base, ...data }),
     }),
 
   getChapterForEdit: (chapterId: string) =>
@@ -262,21 +394,32 @@ export const api = {
   deleteComment: (commentId: string) =>
     authFetcher<{ message: string }>(`/api/comments/${commentId}`, { method: 'DELETE' }),
 
-  // ── Reviews ────────────────
+  // ── Hearts and corrections ────────────────
+  getLike: (chapterId: string) =>
+    clientFetcher<{ liked: boolean; count: number }>(`/api/chapters/${chapterId}/like`),
+
+  setLike: (chapterId: string, liked: boolean) =>
+    clientFetcher<{ liked: boolean; count: number }>(`/api/chapters/${chapterId}/like`, { method: liked ? 'POST' : 'DELETE' }),
+
+  suggestCorrection: (chapterId: string, data: { original: string; suggestion: string; text_before: string; text_after: string }) =>
+    authFetcher<{ message: string }>(`/api/chapters/${chapterId}/corrections`, { method: 'POST', body: JSON.stringify(data) }),
+
+  // ── Ratings ────────────────
   getReviews: (slug: string, page = 1) =>
     clientFetcher<PaginatedResponse<Review>>(`/api/novels/${slug}/reviews?page=${page}`),
 
-  createReview: (slug: string, data: {
-    rating_story: number; rating_style: number;
-    rating_grammar: number; rating_character: number;
-    title: string; body: string;
-  }) =>
-    authFetcher<Review>(`/api/novels/${slug}/reviews`, {
-      method: 'POST', body: JSON.stringify(data),
-    }),
+  getMyReview: (slug: string) =>
+    authFetcher<{ review: Review | null; has_read: boolean }>(`/api/novels/${slug}/reviews/mine`),
+
+  /** Rates a story, or changes the rating given before. Without a body, the words written before stay. */
+  saveReview: (slug: string, rating: number, body?: string) =>
+    authFetcher<Review>(`/api/novels/${slug}/reviews`, { method: 'POST', body: JSON.stringify({ rating, body }) }),
+
+  deleteMyReview: (slug: string) =>
+    authFetcher<{ message: string }>(`/api/novels/${slug}/reviews/mine`, { method: 'DELETE' }),
 
   voteReview: (reviewId: string, helpful: boolean) =>
-    authFetcher<{ message: string }>(`/api/reviews/${reviewId}/vote`, {
+    authFetcher<{ helpful_count: number }>(`/api/reviews/${reviewId}/vote`, {
       method: 'POST', body: JSON.stringify({ helpful }),
     }),
 
@@ -293,6 +436,50 @@ export const api = {
   getFollowedNovels: () =>
     authFetcher<{ data: Novel[] }>('/api/user/follows'),
 
+  setFollowAuthor: (username: string, on: boolean) =>
+    authFetcher<{ following: boolean }>(`/api/users/${encodeURIComponent(username)}/follow`, { method: on ? 'POST' : 'DELETE' }),
+
+  checkFollowingAuthor: (username: string) =>
+    authFetcher<{ following: boolean }>(`/api/users/${encodeURIComponent(username)}/following`),
+
+  getFollowedAuthors: () =>
+    authFetcher<{ data: FollowedAuthor[] }>('/api/user/authors'),
+
+  // ── Reading lists ────────────────
+  /** My lists, "Read later" first. With a story, each says whether it holds it. */
+  getMyLists: (novelSlug?: string) =>
+    authFetcher<{ data: ReadingList[] }>(`/api/user/lists${query({ novel: novelSlug })}`),
+
+  createList: (name: string) =>
+    authFetcher<ReadingList>('/api/user/lists', { method: 'POST', body: JSON.stringify({ name }) }),
+
+  updateList: (id: string, name: string, isPublic: boolean) =>
+    authFetcher<{ message: string }>(`/api/user/lists/${id}`, { method: 'PUT', body: JSON.stringify({ name, is_public: isPublic }) }),
+
+  deleteList: (id: string) =>
+    authFetcher<{ message: string }>(`/api/user/lists/${id}`, { method: 'DELETE' }),
+
+  /** The list id "later" is "Read later". */
+  setSaved: (listId: string, novelSlug: string, saved: boolean) =>
+    authFetcher<{ saved: boolean }>(`/api/user/lists/${listId}/novels/${novelSlug}`, { method: saved ? 'PUT' : 'DELETE' }),
+
+  /** A public list, as anybody sees it. */
+  getPublicList: (id: string, adult?: boolean) =>
+    fetcher<ReadingListPage>(`/api/lists/${encodeURIComponent(id)}${query(withAdult({ adult }))}`),
+
+  /** One of my own lists, private ones included. */
+  getMyList: (id: string) =>
+    authFetcher<ReadingListPage>(`/api/lists/${id}${query(withAdult({}))}`),
+
+  // ── Notices on this device ────────────────
+  getPushKey: () => fetcher<{ key: string }>('/api/push/key'),
+
+  turnPushOn: (subscription: PushSubscriptionJSON, language: Locale) =>
+    authFetcher<{ message: string }>('/api/user/push', { method: 'POST', body: JSON.stringify({ ...subscription, language }) }),
+
+  turnPushOff: (endpoint: string) =>
+    authFetcher<{ message: string }>('/api/push/off', { method: 'POST', body: JSON.stringify({ endpoint }) }),
+
   // ── Notifications ────────────────
   getNotifications: (limit = 50) =>
     authFetcher<{ data: Notification[]; unread_count: number }>(`/api/user/notifications?limit=${limit}`),
@@ -303,18 +490,30 @@ export const api = {
   getMyProfile: () =>
     authFetcher<CurrentProfileResponse>('/api/user/profile'),
 
+  uploadAvatar: (file: File) => {
+    const body = new FormData();
+    body.append('photo', file);
+    return authFetcher<{ avatar_url: string }>('/api/user/avatar', { method: 'POST', body });
+  },
+
+  deleteAvatar: () =>
+    authFetcher<{ message: string }>('/api/user/avatar', { method: 'DELETE' }),
+
   updateMyProfile: (data: {
     display_name?: string;
-    avatar_url?: string;
     bio?: string;
-    brand_color?: string;
     website_url?: string;
+    support_url?: string;
     social_links?: string;
   }) =>
-    authFetcher<CurrentProfileResponse>('/api/user/profile', {
+    authFetcher<{ user: User }>('/api/user/profile', {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
+
+  /** `mailed` says that a link is on its way to the new address, which has to be opened. */
+  changeEmail: (email: string, password: string) =>
+    authFetcher<{ mailed: boolean }>('/api/user/email', { method: 'POST', body: JSON.stringify({ email, password }) }),
 
   changePassword: (currentPassword: string, newPassword: string) =>
     authFetcher<{ message: string }>('/api/user/password', {
@@ -322,15 +521,21 @@ export const api = {
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     }),
 
+  /** Takes the account and everything in it off the site. People without a password type their username instead. */
+  deleteAccount: (proof: { password: string } | { username: string }) =>
+    authFetcher<{ message: string }>('/api/user/delete', { method: 'POST', body: JSON.stringify(proof) }),
+
   // ── User Profile ────────────────
-  getUserProfile: (username: string) =>
-    clientFetcher<{ user: import('./types').UserProfile; novels: Novel[] }>(`/api/users/${username}`),
+  getUserProfile: (username: string, adult?: boolean) =>
+    fetcher<{ user: UserProfile; novels: Novel[]; hidden_adult: number; lists: ReadingList[]; awards: Award[]; reviews: ReviewByReader[] }>(
+      `/api/users/${encodeURIComponent(username)}${query(withAdult({ adult }))}`),
 
   // ── Reading Progress ────────────────
   updateProgress: (slug: string, chapterNumber: number, scrollPosition: number) =>
     authFetcher<{ message: string }>(`/api/novels/${slug}/progress`, {
       method: 'PUT',
       body: JSON.stringify({ chapter_number: chapterNumber, scroll_position: scrollPosition }),
+      keepalive: true, // also arrives when it is sent while the reader leaves the page
     }),
 
   getProgress: (slug: string) =>
@@ -338,6 +543,16 @@ export const api = {
 
   getAllProgress: () =>
     authFetcher<{ data: ReadingProgress[] }>('/api/user/progress'),
+
+  /** Takes a story off the reading list. */
+  forgetProgress: (slug: string) =>
+    authFetcher<{ message: string }>(`/api/novels/${slug}/progress`, { method: 'DELETE' }),
+
+  /** Adds what was read on this device before signing in. */
+  importProgress: (items: { slug: string; chapter_number: number; scroll_position: number; updated_at: string }[]) =>
+    authFetcher<{ message: string }>('/api/user/progress/import', { method: 'POST', body: JSON.stringify(items) }),
+
+  getStreak: () => authFetcher<ReadingStreak>('/api/user/streak'),
 
   createReport: (data: { target_type: string; target_id: string; reason: string; details?: string }) =>
     authFetcher<Report>('/api/reports', {
@@ -354,8 +569,36 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  getAuditLogs: (limit = 50) =>
-    authFetcher<{ data: AuditLog[] }>(`/api/admin/audit-logs?limit=${limit}`),
+  getAdminNovels: (q = '') =>
+    authFetcher<{ data: Novel[] }>(`/api/admin/novels?q=${encodeURIComponent(q)}`),
+
+  setNovelHidden: (id: string, hidden: boolean, reason = '') =>
+    authFetcher<{ message: string }>(`/api/admin/novels/${id}/hidden`, {
+      method: 'PUT', body: JSON.stringify({ hidden, reason }),
+    }),
+
+  setNovelFeatured: (id: string, featured: boolean) =>
+    authFetcher<{ message: string }>(`/api/admin/novels/${id}/featured`, {
+      method: 'PUT', body: JSON.stringify({ featured }),
+    }),
+
+  getAdminUsers: (q = '') =>
+    authFetcher<{ data: User[] }>(`/api/admin/users?q=${encodeURIComponent(q)}`),
+
+  createChallenge: (data: { title: string; description: string; language: string; min_words: number; starts_at: string; ends_at: string }) =>
+    authFetcher<Challenge>('/api/admin/challenges', { method: 'POST', body: JSON.stringify(data) }),
+
+  deleteChallenge: (id: string) =>
+    authFetcher<{ message: string }>(`/api/admin/challenges/${id}`, { method: 'DELETE' }),
+
+  setChallengeWinners: (id: string, novelIds: string[]) =>
+    authFetcher<{ message: string }>(`/api/admin/challenges/${id}/winners`, { method: 'PUT', body: JSON.stringify({ novel_ids: novelIds }) }),
+
+  getUsage: () =>
+    authFetcher<{ data: Usage[] }>('/api/admin/usage'),
+
+  getHistory: (accounts: boolean, q: string, page: number) =>
+    authFetcher<PaginatedResponse<AuditEntry>>(`/api/admin/audit-logs?${accounts ? 'accounts=1&' : ''}q=${encodeURIComponent(q)}&page=${page}`),
 
   getAdminUser: (id: string) =>
     authFetcher<User>(`/api/admin/users/${id}`),

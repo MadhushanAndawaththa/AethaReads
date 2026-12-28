@@ -1,16 +1,13 @@
 import Link from 'next/link';
+import { getI18n } from '@/lib/i18n-server';
 
-export default function NotFound() {
+export default async function NotFound() {
+  const { t } = await getI18n();
   return (
-    <div className="flex flex-col items-center justify-center min-h-[60vh] px-4 text-center">
-      <p className="text-6xl mb-4">📖</p>
-      <h1 className="text-2xl font-bold mb-2">Page Not Found</h1>
-      <p className="text-[var(--text-muted)] mb-6 text-sm">
-        The page you&apos;re looking for doesn&apos;t exist or has been moved.
-      </p>
-      <Link href="/" className="btn-primary text-sm">
-        Return Home
-      </Link>
+    <div className="mx-auto max-w-lg px-4 py-24 text-center">
+      <h1 className="font-display text-3xl font-extrabold">{t('notFoundTitle')}</h1>
+      <p className="mb-6 mt-2 text-[var(--text-secondary)]">{t('notFoundBody')}</p>
+      <Link href="/browse" className="btn-primary">{t('findStory')}</Link>
     </div>
   );
 }

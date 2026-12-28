@@ -1,230 +1,128 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { useAuth } from './AuthProvider';
+import { usePathname } from 'next/navigation';
+import Link from 'next/link';
+import { useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import type { Comment } from '@/lib/types';
-import { formatDate } from '@/lib/utils';
-import { useRouter } from 'next/navigation';
-import { useToast } from '@/components/Toast';
-import { useConfirm } from '@/components/ConfirmDialog';
-import { ReportButton } from '@/components/ReportButton';
+import { formatDate } from '@/lib/dates';
+import { errorText } from '@/lib/errors';
+import { useAuth } from './AuthProvider';
+import { Avatar } from './Avatar';
+import { useConfirm } from './ConfirmDialog';
+import { useI18n } from './I18nProvider';
+import { LoadFailed, LoadMore } from './LoadFailed';
+import { ReportButton } from './ReportButton';
+import { useToast } from './Toast';
+import { usePages } from './useLoad';
 
-interface CommentSectionProps {
-  chapterId: string;
+const MAX = 2000;
+const DEEPEST_REPLY = 2;
+
+/** Puts a new answer after everything already said in the thread it belongs to. */
+export function insertComment(list: Comment[], comment: Comment): Comment[] {
+  const parent = list.find((item) => item.id === comment.parent_id);
+  const at = parent ? list.reduce((last, item, i) => (item.id === parent.id || item.path.startsWith(`${parent.path}.`) ? i : last), -1) : list.length - 1;
+  return [...list.slice(0, at + 1), comment, ...list.slice(at + 1)];
 }
 
-function CommentAvatar({ displayName, avatarUrl }: { displayName: string; avatarUrl?: string }) {
-  if (avatarUrl) {
-    return <img src={avatarUrl} alt="" className="w-8 h-8 rounded-full shrink-0" />;
-  }
-  return (
-    <div className="w-8 h-8 rounded-full bg-brand-600 flex items-center justify-center text-xs font-bold text-white shrink-0">
-      {displayName?.[0]?.toUpperCase() || '?'}
-    </div>
-  );
-}
-
-function CommentItem({
-  comment,
-  onReply,
-  onDelete,
-  currentUserId,
-}: {
-  comment: Comment;
-  onReply: (id: string, username: string) => void;
-  onDelete: (id: string) => void;
-  currentUserId?: string;
-}) {
-  const isAuthor = comment.user_role === 'author' || comment.user_role === 'admin';
-  const canDelete = currentUserId === comment.user_id;
-  const canReport = currentUserId !== undefined && currentUserId !== comment.user_id;
-
-  return (
-    <div className={`flex gap-3 ${comment.depth > 0 ? 'ml-8 md:ml-10 mt-3' : ''}`}>
-      <CommentAvatar displayName={comment.display_name} avatarUrl={comment.avatar_url} />
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2 mb-1 flex-wrap">
-          <span className="font-semibold text-sm">{comment.display_name}</span>
-          {isAuthor && (
-            <span className="text-[9px] font-bold px-1.5 py-0.5 bg-brand-500/20 text-brand-400 rounded-full uppercase tracking-wide">
-              Author
-            </span>
-          )}
-          <span className="text-[10px] text-[var(--text-muted)]">{formatDate(comment.created_at)}</span>
-        </div>
-        <p className="text-sm text-[var(--text-secondary)] leading-relaxed break-words">{comment.body}</p>
-        <div className="flex items-center gap-3 mt-1.5">
-          {comment.depth < 2 && (
-            <button
-              onClick={() => onReply(comment.id, comment.display_name)}
-              className="text-[10px] text-[var(--text-muted)] hover:text-brand-500 transition-colors"
-            >
-              Reply
-            </button>
-          )}
-          {canDelete && (
-            <button
-              onClick={() => onDelete(comment.id)}
-              className="text-[10px] text-[var(--text-muted)] hover:text-red-400 transition-colors"
-            >
-              Delete
-            </button>
-          )}
-          {canReport && <ReportButton targetType="comment" targetId={comment.id} compact />}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export function CommentSection({ chapterId }: CommentSectionProps) {
-  const { user } = useAuth();
-  const router = useRouter();
-  const [comments, setComments] = useState<Comment[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [body, setBody] = useState('');
-  const [replyTo, setReplyTo] = useState<{ id: string; name: string } | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
+export function CommentSection({ chapterId, authorUsername }: { chapterId: string; authorUsername?: string }) {
+  const { user, loading } = useAuth();
+  const { t, locale } = useI18n();
   const { toast } = useToast();
   const { confirm } = useConfirm();
+  const pathname = usePathname();
+  const { items: comments, total, error: notLoaded, reload, change, more } = usePages(chapterId, (page) => api.getComments(chapterId, page));
+  const [body, setBody] = useState('');
+  const [replyTo, setReplyTo] = useState<Comment | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const field = useRef<HTMLTextAreaElement>(null);
+  const isWriter = !!user && user.username === authorUsername;
 
-  const loadComments = useCallback(async () => {
-    try {
-      const res = await api.getComments(chapterId);
-      setComments(res.data || []);
-    } catch {
-      setComments([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [chapterId]);
-
-  useEffect(() => { loadComments(); }, [loadComments]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) { router.push('/auth/login'); return; }
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
     if (!body.trim()) return;
-    setSubmitting(true);
+    setBusy(true);
     setError('');
     try {
       const comment = await api.createComment(chapterId, body.trim(), replyTo?.id);
-      setComments((prev) => [...prev, comment]);
+      if (comments) change((shown) => insertComment(shown, comment), 1);
+      else reload();
       setBody('');
       setReplyTo(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to post comment');
+      setError(errorText(err, t));
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   };
 
-  const handleDelete = async (commentId: string) => {
-    const ok = await confirm({ message: 'Delete this comment?', confirmLabel: 'Delete', danger: true });
-    if (!ok) return;
+  const remove = async (comment: Comment) => {
+    if (!(await confirm({ message: t('deleteCommentAsk'), confirmLabel: t('delete'), danger: true }))) return;
     try {
-      await api.deleteComment(commentId);
-      setComments((prev) => prev.filter((c) => c.id !== commentId));
+      await api.deleteComment(comment.id);
+      // Its place stays while there are answers to it.
+      change((shown) => (shown.some((item) => item.path.startsWith(`${comment.path}.`))
+        ? shown.map((item) => (item.id === comment.id ? { ...item, removed: true, body: '' } : item))
+        : shown.filter((item) => item.id !== comment.id)), -1);
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to delete comment', 'error');
+      toast(errorText(err, t), 'error');
     }
   };
 
+  const action = 'touch-compact py-1 text-sm text-[var(--text-muted)] hover:text-[var(--accent)]';
   return (
-    <div className="mt-12 border-t border-[var(--border-color)] pt-8">
-      <h3 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-6">
-        Comments ({comments.length})
-      </h3>
+    <section className="mt-8">
+      <h2 className="section-title mb-4">{t('comments')} {comments && `(${total})`}</h2>
 
-      {/* Comment form */}
       {user ? (
-        <form onSubmit={handleSubmit} className="mb-8">
+        <form onSubmit={submit} className="mb-8">
           {replyTo && (
-            <div className="flex items-center gap-2 mb-2 text-xs text-[var(--text-muted)]">
-              <span>Replying to <strong>{replyTo.name}</strong></span>
-              <button
-                type="button"
-                onClick={() => setReplyTo(null)}
-                className="text-red-400 hover:text-red-300 ml-1"
-              >
-                ✕
-              </button>
-            </div>
+            <p className="mb-2 flex items-center gap-3 text-sm text-[var(--text-muted)]">
+              {t('replyingTo', { name: replyTo.display_name })} <button type="button" onClick={() => setReplyTo(null)} className="touch-compact link">{t('cancel')}</button>
+            </p>
           )}
-          {error && (
-            <div className="text-xs text-red-400 bg-red-500/10 border border-red-500/20 px-3 py-2 rounded-lg mb-2">
-              {error}
-            </div>
-          )}
-          <div className="flex gap-3">
-            <CommentAvatar displayName={user.display_name} avatarUrl={user.avatar_url} />
-            <div className="flex-1">
-              <textarea
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-                placeholder="Share your thoughts…"
-                rows={3}
-                maxLength={2000}
-                className="w-full px-3 py-2 text-sm rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-color)] focus:border-brand-500 outline-none resize-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors"
-              />
-              <div className="flex items-center justify-between mt-2">
-                <span className="text-[10px] text-[var(--text-muted)]">{body.length}/2000</span>
-                <button
-                  type="submit"
-                  disabled={submitting || !body.trim()}
-                  className="btn-primary text-xs py-1.5 px-3 disabled:opacity-50"
-                >
-                  {submitting ? 'Posting…' : 'Post Comment'}
-                </button>
-              </div>
-            </div>
+          <textarea ref={field} value={body} onChange={(event) => setBody(event.target.value)} rows={3} maxLength={MAX} placeholder={t('commentPlaceholder')} aria-label={t('commentPlaceholder')} className="field resize-y" />
+          {error && <p role="alert" className="mt-2 text-sm text-[var(--accent)]">{error}</p>}
+          <div className="mt-2 flex items-center justify-end gap-4">
+            {body.length > MAX * 0.8 && <span className="text-sm tabular-nums text-[var(--text-muted)]">{body.length} / {MAX}</span>}
+            <button disabled={busy || !body.trim()} className="btn-primary text-sm">{t('postComment')}</button>
           </div>
         </form>
-      ) : (
-        <div className="card p-4 text-center mb-8">
-          <p className="text-sm text-[var(--text-muted)] mb-3">Sign in to join the conversation</p>
-          <button
-            onClick={() => router.push('/auth/login')}
-            className="btn-primary text-sm"
-          >
-            Sign In
-          </button>
-        </div>
+      ) : loading ? <div className="mb-8 h-32 animate-pulse rounded-lg bg-[var(--bg-secondary)]" /> : (
+        <p className="mb-8"><Link href={`/auth/login?next=${encodeURIComponent(`${pathname}#comments`)}`} className="btn-secondary">{t('signInToComment')}</Link></p>
       )}
 
-      {/* Comments list */}
-      {loading ? (
-        <div className="space-y-4">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="flex gap-3 animate-pulse">
-              <div className="w-8 h-8 rounded-full bg-[var(--bg-secondary)] shrink-0" />
-              <div className="flex-1 space-y-2">
-                <div className="h-3 bg-[var(--bg-secondary)] rounded w-24" />
-                <div className="h-3 bg-[var(--bg-secondary)] rounded" />
-                <div className="h-3 bg-[var(--bg-secondary)] rounded w-4/5" />
+      {!comments && (notLoaded ? <LoadFailed onRetry={reload} /> : <div className="h-24 animate-pulse rounded-lg bg-[var(--bg-secondary)]" />)}
+      {comments?.length === 0 && <p className="text-[var(--text-muted)]">{t('noComments')}</p>}
+      <ul className="space-y-5">
+        {comments?.map((comment) => (
+          <li key={comment.id} style={{ marginLeft: `${Math.min(comment.depth, 3) * 1.75}rem` }}>
+            {comment.removed ? <p className="text-sm italic text-[var(--text-muted)]">{t('commentRemoved')}</p> : (
+              <div className="flex gap-3">
+                <Avatar name={comment.display_name} src={comment.avatar_url} />
+                <div className="min-w-0 flex-1">
+                  <p className="flex flex-wrap items-center gap-x-2 text-sm">
+                    <Link href={`/user/${comment.username}`} className="font-semibold hover:text-[var(--accent)]">{comment.display_name}</Link>
+                    {comment.is_author && <span className="rounded bg-brand-600 px-1.5 py-0.5 text-xs font-semibold text-white">{t('authorBadge')}</span>}
+                    <span className="text-[var(--text-muted)]">{formatDate(comment.created_at, locale)}</span>
+                  </p>
+                  <p className="mt-0.5 whitespace-pre-line break-words leading-relaxed text-[var(--text-secondary)]">{comment.body}</p>
+                  {user && (
+                    <p className="flex items-center gap-4">
+                      {comment.depth < DEEPEST_REPLY && <button onClick={() => { setReplyTo(comment); field.current?.focus(); }} className={action}>{t('reply')}</button>}
+                      {(isWriter || comment.user_id === user.id) && <button onClick={() => remove(comment)} className={action}>{t('delete')}</button>}
+                      {comment.user_id !== user.id && <ReportButton targetType="comment" targetId={comment.id} className={action} />}
+                    </p>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      ) : comments.length === 0 ? (
-        <p className="text-sm text-[var(--text-muted)] text-center py-6">
-          No comments yet. Start the conversation!
-        </p>
-      ) : (
-        <div className="space-y-5">
-          {comments.map((comment) => (
-            <CommentItem
-              key={comment.id}
-              comment={comment}
-              onReply={(id, name) => { setReplyTo({ id, name }); document.querySelector('textarea')?.focus(); }}
-              onDelete={handleDelete}
-              currentUserId={user?.id}
-            />
-          ))}
-        </div>
-      )}
-    </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      <LoadMore more={more} />
+    </section>
   );
 }

@@ -65,7 +65,7 @@ describe('ConfirmProvider', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('resolves false when backdrop is clicked', async () => {
+  it('resolves false when the area around it is clicked', async () => {
     const user = userEvent.setup();
     const onResult = vi.fn();
 
@@ -76,10 +76,10 @@ describe('ConfirmProvider', () => {
     );
 
     await user.click(screen.getByRole('button', { name: 'Open Confirm' }));
-    const dialog = await screen.findByRole('dialog');
-    // click the backdrop (first child div of the dialog)
-    const backdrop = dialog.querySelector('div');
-    if (backdrop) await user.click(backdrop);
+    await user.click(screen.getByText('Are you sure?'));
+    expect(onResult).not.toHaveBeenCalled();
+    // The backdrop belongs to the <dialog> element itself.
+    await user.click(await screen.findByRole('dialog'));
 
     await waitFor(() => expect(onResult).toHaveBeenCalledWith(false));
   });

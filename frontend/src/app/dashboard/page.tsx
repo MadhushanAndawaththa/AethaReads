@@ -1,211 +1,57 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useAuth } from '@/components/AuthProvider';
+import { Cover } from '@/components/Cover';
+import { Icon } from '@/components/Icon';
+import { useI18n } from '@/components/I18nProvider';
+import { LoadFailed } from '@/components/LoadFailed';
+import { Empty, Facts, StatusBadge } from '@/components/novels';
+import { useLoad } from '@/components/useLoad';
 import { api } from '@/lib/api';
-import type { Novel } from '@/lib/types';
-import { getLanguageLabel } from '@/lib/utils';
-import { useToast } from '@/components/Toast';
+import type { MessageKey } from '@/lib/i18n';
+import { formatNumber, isOnePart } from '@/lib/utils';
 
 export default function DashboardPage() {
-  const { user, loading: authLoading, refreshUser } = useAuth();
-  const router = useRouter();
-  const [novels, setNovels] = useState<Novel[]>([]);
-  const [stats, setStats] = useState<{
-    total_novels: number; total_chapters: number;
-    total_views: number; total_follows: number;
-  } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [showAuthorPrompt, setShowAuthorPrompt] = useState(false);
-  const [resendingVerification, setResendingVerification] = useState(false);
-  const { toast } = useToast();
-
-  const loadData = useCallback(async () => {
-    try {
-      const [novelsRes, statsRes] = await Promise.all([
-        api.getMyNovels(),
-        api.getAuthorStats(),
-      ]);
-      setNovels(novelsRes.data || []);
-      setStats(statsRes);
-    } catch {
-      // Failed to load dashboard data
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (authLoading) return;
-    if (!user) { router.replace('/auth/login'); return; }
-    if (user.role === 'reader') {
-      setShowAuthorPrompt(true);
-      setLoading(false);
-    } else {
-      loadData();
-    }
-  }, [user, authLoading, router, loadData]);
-
-  const handleBecomeAuthor = async () => {
-    try {
-      await api.becomeAuthor();
-      await api.refresh();
-      await refreshUser();
-      setShowAuthorPrompt(false);
-      setLoading(true);
-      await loadData();
-    } catch {
-      // Failed to become author
-    }
-  };
-
-  const handleResendVerification = async () => {
-    setResendingVerification(true);
-    try {
-      const result = await api.resendVerification();
-      toast(result.message, 'success');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Failed to resend verification email', 'error');
-    } finally {
-      setResendingVerification(false);
-    }
-  };
-
-  if (authLoading || loading) {
-    return (
-      <div className="min-h-[80vh] flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-500" />
-      </div>
-    );
-  }
-
-  if (showAuthorPrompt) {
-    return (
-      <div className="min-h-[60vh] flex items-center justify-center px-4">
-        <div className="card max-w-md w-full p-8 text-center">
-          <div className="text-4xl mb-4">✍️</div>
-          <h2 className="text-xl font-bold mb-2">Become an Author</h2>
-          <p className="text-[var(--text-secondary)] text-sm mb-6">
-            Upgrade your account to start writing and publishing your own novels on Aetha. This will unlock the author dashboard where you can manage your works.
-          </p>
-          <div className="flex gap-3 justify-center">
-            <button onClick={() => router.push('/')} className="btn-secondary text-sm">
-              Not Now
-            </button>
-            <button onClick={handleBecomeAuthor} className="btn-primary text-sm">
-              Yes, Become an Author
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const { t } = useI18n();
+  const { data: novels, error, reload } = useLoad('novels', async () => (await api.getMyNovels()).data ?? []);
+  const { data: stats } = useLoad('stats', () => api.getAuthorStats());
 
   return (
-    <div className="space-y-8">
-      {user && !user.email_verified && (
-        <div className="rounded-2xl border border-amber-500/20 bg-amber-500/10 px-5 py-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div>
-            <p className="font-medium text-amber-300">Verify your email to unlock comments, reviews, follows, and reports.</p>
-            <p className="text-sm text-amber-200/80 mt-1">You can still browse and manage your account, but community actions stay locked until verification is complete.</p>
-          </div>
-          <div className="flex gap-2">
-            <button onClick={handleResendVerification} disabled={resendingVerification} className="btn-secondary text-sm disabled:opacity-60">
-              {resendingVerification ? 'Sending…' : 'Resend email'}
-            </button>
-            <Link href="/settings" className="btn-primary text-sm">Account settings</Link>
-          </div>
-        </div>
-      )}
-
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <p className="text-xs uppercase tracking-[0.2em] text-[var(--text-muted)] mb-2">Overview</p>
-          <h1 className="text-3xl font-bold">Author Dashboard</h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-2 max-w-2xl">
-            Track your catalog, spot weak metadata early, and jump back into the next chapter that needs attention.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-3">
-          <Link href="/dashboard/profile" className="btn-secondary text-sm">Edit Profile</Link>
-          <Link href="/dashboard/novel/new" className="btn-primary text-sm">Create Novel</Link>
-        </div>
+    <>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <h1 className="font-display text-3xl font-extrabold">{t('myStories')}</h1>
+        {/* Where there is nothing yet, the button stands in the middle of the page. */}
+        {novels?.length !== 0 && <Link href="/dashboard/novel/new" className="btn-primary text-sm"><Icon name="pen" className="h-4 w-4" /> {t('newStory')}</Link>}
       </div>
 
-      {stats && (
-        <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-          <StatCard label="Novels" value={stats.total_novels} />
-          <StatCard label="Chapters" value={stats.total_chapters} />
-          <StatCard label="Total Views" value={stats.total_views} />
-          <StatCard label="Followers" value={stats.total_follows} />
-        </div>
-      )}
-
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <section>
-          <h2 className="text-xl font-semibold mb-4">Your Novels</h2>
-      {novels.length === 0 ? (
-            <div className="card p-12 text-center">
-              <p className="text-[var(--text-muted)] mb-4">You haven&apos;t created any novels yet.</p>
-              <Link href="/dashboard/novel/new" className="btn-primary text-sm inline-flex">Create Your First Novel</Link>
-            </div>
-      ) : (
-            <div className="space-y-4">
-          {novels.map((novel) => (
-                <div key={novel.id} className="card flex items-center gap-4 p-4 hover:border-brand-500/20 transition-all">
-              {novel.cover_url ? (
-                <img src={novel.cover_url} alt={novel.title} className="w-16 h-20 object-cover rounded-lg" />
-              ) : (
-                <div className="w-16 h-20 bg-brand-500/10 rounded-lg flex items-center justify-center text-brand-400 text-xs">
-                  No Cover
-                </div>
-              )}
-              <div className="flex-1 min-w-0">
-                <h3 className="font-semibold truncate">{novel.title}</h3>
-                <p className="text-sm text-[var(--text-muted)]">
-                  {novel.chapter_count} chapters · {novel.views.toLocaleString()} views · {novel.status} · {getLanguageLabel(novel.language)}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                    <Link href={`/dashboard/novel/${novel.id}`} className="btn-secondary text-sm">Manage</Link>
-                    <Link href={`/novel/${novel.slug}`} className="px-3 py-1.5 text-sm text-brand-400 hover:text-brand-300 transition">View</Link>
-              </div>
+      {stats && stats.total_chapters > 0 && (
+        <dl className="mb-8 flex flex-wrap gap-x-10 gap-y-4">
+          {([[stats.total_views, 'views'], [stats.total_follows, 'followers']] as [number, MessageKey][]).map(([value, label]) => (
+            <div key={label} className="flex flex-col-reverse">
+              <dt className="text-sm text-[var(--text-muted)]">{t(label, { n: value })}</dt>
+              <dd className="text-2xl font-bold tabular-nums">{formatNumber(value)}</dd>
             </div>
           ))}
-            </div>
+        </dl>
       )}
-        </section>
 
-        <aside className="space-y-4">
-          <div className="card p-5">
-            <p className="text-xs uppercase tracking-[0.2em] text-[var(--text-muted)] mb-3">Quick Actions</p>
-            <div className="space-y-2">
-              <Link href="/dashboard/novel/new" className="block rounded-xl bg-[var(--bg-secondary)] px-4 py-3 text-sm hover:border-brand-500/30 border border-transparent transition">Create a new novel</Link>
-              <Link href="/dashboard/profile" className="block rounded-xl bg-[var(--bg-secondary)] px-4 py-3 text-sm hover:border-brand-500/30 border border-transparent transition">Complete your author profile</Link>
+      {!novels && (error ? <LoadFailed onRetry={reload} /> : <div className="h-40 animate-pulse rounded-lg bg-[var(--bg-secondary)]" />)}
+      {novels?.length === 0 && <Empty title={t('noStories')}><Link href="/dashboard/novel/new" className="btn-primary">{t('newStory')}</Link></Empty>}
+      <ul>
+        {novels?.map((novel) => (
+          <li key={novel.id} className="flex gap-4 border-b border-[var(--border-color)] py-4 sm:items-center">
+            <Link href={`/dashboard/novel/${novel.id}`} className="w-16 shrink-0" tabIndex={-1} aria-hidden="true"><Cover title={novel.title} src={novel.cover_url} /></Link>
+            <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-4">
+              <div className="min-w-0 flex-1">
+                <h2 className="truncate text-lg font-semibold"><Link href={`/dashboard/novel/${novel.id}`} className="hover:text-[var(--accent)]">{novel.title}</Link></h2>
+                {!isOnePart(novel) && <p className="my-1"><StatusBadge status={novel.chapter_count ? novel.status : 'draft'} t={t} /></p>}
+                <Facts novel={novel} t={t}>{novel.chapter_count > 0 && <span>{t('viewsN', { n: formatNumber(novel.views) })}</span>}</Facts>
+              </div>
+              {novel.status !== 'completed' && <Link href={`/dashboard/novel/${novel.id}/chapter/new`} className="btn-secondary mt-3 text-sm sm:mt-0">{t('newChapter')}</Link>}
             </div>
-          </div>
-
-          <div className="card p-5">
-            <p className="text-xs uppercase tracking-[0.2em] text-[var(--text-muted)] mb-3">Catalog Health</p>
-            <div className="space-y-3 text-sm text-[var(--text-secondary)]">
-              <p>{novels.filter((novel) => !novel.cover_url).length} novels are missing a cover image.</p>
-              <p>{novels.filter((novel) => !novel.description?.trim()).length} novels are missing a description.</p>
-              <p>{novels.filter((novel) => novel.language === 'en').length} novels are currently marked as English.</p>
-            </div>
-          </div>
-        </aside>
-      </div>
-    </div>
-  );
-}
-
-function StatCard({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="card p-4">
-      <p className="text-2xl font-bold">{value.toLocaleString()}</p>
-      <p className="text-sm text-[var(--text-muted)]">{label}</p>
-    </div>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

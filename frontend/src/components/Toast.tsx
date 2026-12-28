@@ -1,102 +1,67 @@
 'use client';
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Icon } from './Icon';
+import { useI18n } from './I18nProvider';
 
 export type ToastVariant = 'success' | 'error' | 'info';
 
-interface Toast {
+/** One thing to do about the message, such as undoing what it reports. */
+interface Action {
+  label: string;
+  onClick: () => void;
+}
+
+interface ToastItem {
   id: number;
   message: string;
   variant: ToastVariant;
+  action?: Action;
 }
 
-interface ToastContextValue {
-  toast: (message: string, variant?: ToastVariant) => void;
-}
+type ShowToast = (message: string, variant?: ToastVariant, action?: Action) => void;
 
-const ToastContext = createContext<ToastContextValue>({ toast: () => {} });
+const ToastContext = createContext<{ toast: ShowToast }>({ toast: () => {} });
+
+const SHOW_MS = 4_000;
+const SHOW_WITH_ACTION_MS = 8_000;
 
 let counter = 0;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [toasts, setToasts] = useState<Toast[]>([]);
-  const timers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  const { t } = useI18n();
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
 
   const dismiss = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-    const timer = timers.current.get(id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timers.current.delete(id);
-    }
+    clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
+    setToasts((shown) => shown.filter((item) => item.id !== id));
   }, []);
 
-  const toast = useCallback(
-    (message: string, variant: ToastVariant = 'info') => {
-      const id = ++counter;
-      setToasts((prev) => [...prev, { id, message, variant }]);
-      const timer = setTimeout(() => dismiss(id), 4000);
-      timers.current.set(id, timer);
-    },
-    [dismiss],
-  );
+  const toast = useCallback<ShowToast>((message, variant = 'info', action) => {
+    const id = ++counter;
+    // More than two at once only hide the page.
+    setToasts((shown) => [...shown.slice(-1), { id, message, variant, action }]);
+    timers.current.set(id, setTimeout(() => dismiss(id), action ? SHOW_WITH_ACTION_MS : SHOW_MS));
+  }, [dismiss]);
 
-  // Cleanup on unmount
-  useEffect(
-    () => () => {
-      timers.current.forEach(clearTimeout);
-    },
-    [],
-  );
-
-  const variantClasses: Record<ToastVariant, string> = {
-    success: 'bg-green-600 text-white',
-    error: 'bg-red-600 text-white',
-    info: 'bg-[var(--brand-500,#7c3aed)] text-white',
-  };
-
-  const icons: Record<ToastVariant, string> = {
-    success: '✓',
-    error: '✕',
-    info: 'ℹ',
-  };
+  useEffect(() => {
+    const pending = timers.current;
+    return () => pending.forEach(clearTimeout);
+  }, []);
 
   return (
     <ToastContext.Provider value={{ toast }}>
       {children}
-
-      {/* Toast portal */}
-      <div
-        aria-live="polite"
-        aria-atomic="false"
-        className="fixed bottom-20 md:bottom-6 right-4 z-[200] flex flex-col gap-2 pointer-events-none"
-      >
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            role="alert"
-            className={`flex items-center gap-3 px-4 py-3 rounded-lg shadow-lg text-sm font-medium
-              max-w-[320px] pointer-events-auto animate-slide-up ${variantClasses[t.variant]}`}
-          >
-            <span className="flex-shrink-0 w-5 h-5 flex items-center justify-center rounded-full bg-white/20 text-xs font-bold">
-              {icons[t.variant]}
-            </span>
-            <span className="flex-1">{t.message}</span>
-            <button
-              onClick={() => dismiss(t.id)}
-              aria-label="Dismiss notification"
-              className="flex-shrink-0 opacity-70 hover:opacity-100 transition-opacity text-base leading-none"
-            >
-              ×
-            </button>
+      <div className="pointer-events-none fixed inset-x-4 bottom-20 z-[200] flex flex-col items-center gap-2 md:bottom-6">
+        {toasts.map(({ id, message, variant, action }) => (
+          <div key={id} role={variant === 'error' ? 'alert' : 'status'}
+            className={`animate-slide-up pointer-events-auto flex max-w-md items-center gap-3 rounded-lg py-1.5 pl-4 pr-1.5 text-sm font-medium shadow-lg ${variant === 'error' ? 'bg-red-700 text-white' : 'bg-[var(--text-primary)] text-[var(--bg-primary)]'}`}>
+            {variant === 'success' && <Icon name="check" className="h-4 w-4" />}
+            <span className="py-1.5">{message}</span>
+            {action && <button onClick={() => { dismiss(id); action.onClick(); }} className="whitespace-nowrap rounded px-2 py-1.5 font-bold underline underline-offset-4">{action.label}</button>}
+            <button onClick={() => dismiss(id)} aria-label={t('close')} className="flex min-w-9 items-center justify-center rounded p-1.5 opacity-70 hover:opacity-100"><Icon name="close" className="h-4 w-4" /></button>
           </div>
         ))}
       </div>

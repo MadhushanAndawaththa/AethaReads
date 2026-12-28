@@ -1,125 +1,58 @@
 'use client';
 
-import { useState, Suspense } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { api } from '@/lib/api';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useState } from 'react';
+import { useI18n } from '@/components/I18nProvider';
+import { api, ApiError } from '@/lib/api';
+import { errorText } from '@/lib/errors';
 
-function ResetPasswordForm() {
+function ResetPassword() {
+  const { t } = useI18n();
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const token = searchParams.get('token') ?? '';
-
+  const token = useSearchParams().get('token');
   const [password, setPassword] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [expired, setExpired] = useState(!token);
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
 
-  if (!token) {
-    return (
-      <div className="min-h-[80vh] flex items-center justify-center px-4">
-        <div className="w-full max-w-md text-center">
-          <h1 className="text-2xl font-bold mb-2">Invalid link</h1>
-          <p className="text-[var(--text-muted)] text-sm mb-6">
-            This password reset link is missing or malformed.
-          </p>
-          <Link href="/auth/forgot-password" className="text-brand-500 hover:text-brand-400 text-sm font-medium">
-            Request a new link
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
     setError('');
-
-    if (password !== confirm) {
-      setError('Passwords do not match.');
-      return;
-    }
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters.');
-      return;
-    }
-
-    setLoading(true);
     try {
-      await api.resetPassword(token, password);
+      await api.resetPassword(token ?? '', password);
       router.push('/auth/login?reset=1');
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to reset password. The link may have expired.');
-    } finally {
-      setLoading(false);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'link_expired') setExpired(true);
+      else setError(errorText(err, t));
+      setBusy(false);
     }
   };
 
   return (
-    <div className="min-h-[80vh] flex items-center justify-center px-4">
-      <div className="w-full max-w-md">
-        <div className="text-center mb-8">
-          <h1 className="text-3xl font-bold">Set new password</h1>
-          <p className="text-[var(--text-muted)] text-sm mt-2">
-            Choose a strong password for your account.
-          </p>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {error && (
-            <div className="bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-lg text-sm">
-              {error}
-            </div>
-          )}
-
-          <div>
-            <label htmlFor="password" className="block text-sm font-medium mb-1.5 text-[var(--text-secondary)]">
-              New Password
-            </label>
-            <input
-              id="password"
-              type="password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-4 py-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] focus:border-brand-500 focus:ring-1 focus:ring-brand-500 outline-none transition text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-              placeholder="Min. 8 characters"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="confirm" className="block text-sm font-medium mb-1.5 text-[var(--text-secondary)]">
-              Confirm New Password
-            </label>
-            <input
-              id="confirm"
-              type="password"
-              required
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              className="w-full px-4 py-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-color)] focus:border-brand-500 focus:ring-1 focus:ring-brand-500 outline-none transition text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-              placeholder="••••••••"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 px-4 btn-primary disabled:opacity-50 text-sm font-semibold"
-          >
-            {loading ? 'Updating…' : 'Set New Password'}
-          </button>
+    <div className="mx-auto w-full max-w-sm px-4 py-16">
+      <h1 className="mb-6 font-display text-3xl font-extrabold leading-tight">{t('changePassword')}</h1>
+      {expired ? (
+        <>
+          <p role="alert" className="mb-6 leading-relaxed text-[var(--text-secondary)]">{t('linkExpired')}</p>
+          <Link href="/auth/forgot-password" className="btn-primary">{t('sendLink')}</Link>
+        </>
+      ) : (
+        <form method="post" onSubmit={submit} className="space-y-4">
+          <label className="block">
+            <span className="field-label">{t('newPassword')}</span>
+            <input type="password" name="password" autoComplete="new-password" required minLength={8} aria-describedby="password-hint" value={password} onChange={(event) => setPassword(event.target.value)} className="field" />
+            <span id="password-hint" className="mt-1 block text-sm text-[var(--text-muted)]">{t('passwordHint')}</span>
+          </label>
+          {error && <p role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm">{error}</p>}
+          <button disabled={busy} className="btn-primary w-full py-3">{t(busy ? 'saving' : 'changePassword')}</button>
         </form>
-      </div>
+      )}
     </div>
   );
 }
 
 export default function ResetPasswordPage() {
-  return (
-    <Suspense>
-      <ResetPasswordForm />
-    </Suspense>
-  );
+  return <Suspense><ResetPassword /></Suspense>;
 }

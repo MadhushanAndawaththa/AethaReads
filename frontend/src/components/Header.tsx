@@ -2,156 +2,157 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useState } from 'react';
-import { SITE_NAME } from '@/lib/utils';
-import { useTheme } from './ThemeProvider';
+import { useEffect, useState } from 'react';
+import { errorText } from '@/lib/errors';
+import { LOCALE_NAMES, LOCALES, type MessageKey } from '@/lib/i18n';
+import type { ReadingTheme } from '@/lib/types';
 import { useAuth } from './AuthProvider';
-import { SearchModal } from './SearchModal';
+import { Avatar } from './Avatar';
+import { Icon, type IconName } from './Icon';
+import { useI18n } from './I18nProvider';
+import { LanguageBar, useSiteLanguage } from './Languages';
+import { Logo } from './Logo';
 import { NotificationBell } from './NotificationBell';
+import { SearchModal } from './SearchModal';
+import { useTheme } from './ThemeProvider';
+import { useToast } from './Toast';
+import { usePopover } from './usePopover';
+
+const THEME_KEYS: Record<ReadingTheme, MessageKey> = { light: 'themeLight', dark: 'themeDark', sepia: 'themeSepia' };
+
+export const isReaderPath = (pathname: string) => /^\/novel\/[^/]+\/\d+/.test(pathname);
+
+const NAV: { href: string; label: MessageKey }[] = [
+  { href: '/browse', label: 'browse' },
+  { href: '/rankings', label: 'rankings' },
+  { href: '/challenges', label: 'challenges' },
+  { href: '/library', label: 'library' },
+];
 
 export function Header() {
   const pathname = usePathname();
+  const { t, locale } = useI18n();
   const { theme, setTheme } = useTheme();
-  const { user, loading: authLoading, logout } = useAuth();
+  const { user, loading, unsure, logout } = useAuth();
+  const { toast } = useToast();
+  const chooseLanguage = useSiteLanguage();
   const [showSearch, setShowSearch] = useState(false);
-  const [showUserMenu, setShowUserMenu] = useState(false);
+  const { open: showMenu, setOpen: setShowMenu, ref: menuRef } = usePopover<HTMLDivElement>();
 
-  // Hide header on chapter reading pages
-  const isReading = /^\/novel\/[^/]+\/\d+/.test(pathname);
-  if (isReading) return null;
+  useEffect(() => setShowMenu(false), [pathname, setShowMenu]);
 
-  const themeIcon = theme === 'dark' ? '☀️' : theme === 'sepia' ? '🌙' : '🌑';
-  const nextTheme = theme === 'dark' ? 'light' : theme === 'light' ? 'sepia' : 'dark';
+  if (isReaderPath(pathname)) return null;
+
+  const item = (href: string, icon: IconName, label: string) => (
+    <Link href={href} className="flex items-center gap-3 rounded-md px-3 py-2.5 text-sm hover:bg-[var(--bg-hover)]">
+      <Icon name={icon} className="h-4 w-4 text-[var(--text-muted)]" /> {label}
+    </Link>
+  );
 
   return (
     <>
-      <header className="sticky top-0 z-50 bg-[var(--bg-primary)]/80 backdrop-blur-xl border-b border-[var(--border-color)]">
-        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between">
-          {/* Logo */}
-          <Link href="/" className="flex items-center gap-2 font-bold text-xl">
-            <span className="text-brand-500">⟐</span>
-            <span>{SITE_NAME}</span>
-          </Link>
+      <a href="#content" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-[100] focus:rounded focus:bg-brand-600 focus:px-3 focus:py-2 focus:text-white">
+        {t('skipToContent')}
+      </a>
+      <LanguageBar />
+      <header className="sticky top-0 z-50 border-b border-[var(--border-color)] bg-[var(--bg-primary)]">
+        <div className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4">
+          {/* On the narrowest phones the name would push the menu off the screen. */}
+          <Link href="/" className="md:mr-4" aria-label={t('home')}><Logo nameClass="max-[359px]:hidden" /></Link>
 
-          {/* Desktop Nav */}
-          <nav className="hidden md:flex items-center gap-6 text-sm">
-            <Link
-              href="/"
-              className={`hover:text-brand-500 transition-colors ${pathname === '/' ? 'text-brand-500 font-semibold' : 'text-[var(--text-secondary)]'}`}
-            >
-              Home
-            </Link>
-            <Link
-              href="/browse"
-              className={`hover:text-brand-500 transition-colors ${pathname.startsWith('/browse') ? 'text-brand-500 font-semibold' : 'text-[var(--text-secondary)]'}`}
-            >
-              Browse
-            </Link>
-            {user && (
+          <nav className="hidden items-center gap-1 md:flex">
+            {NAV.map(({ href, label }) => (
               <Link
-                href="/library"
-                className={`hover:text-brand-500 transition-colors ${pathname.startsWith('/library') ? 'text-brand-500 font-semibold' : 'text-[var(--text-secondary)]'}`}
+                key={href}
+                href={href}
+                aria-current={pathname.startsWith(href) ? 'page' : undefined}
+                className={`rounded-md px-3 py-2 text-sm font-semibold transition-colors hover:text-[var(--text-primary)] ${pathname.startsWith(href) ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}`}
               >
-                Library
+                {t(label)}
               </Link>
-            )}
-            {user && (
-              <Link
-                href="/dashboard"
-                className={`hover:text-brand-500 transition-colors ${pathname.startsWith('/dashboard') ? 'text-brand-500 font-semibold' : 'text-[var(--text-secondary)]'}`}
-              >
-                Dashboard
-              </Link>
-            )}
+            ))}
           </nav>
 
-          {/* Actions */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setShowSearch(true)}
-              className="p-2 rounded-lg hover:bg-[var(--bg-secondary)] transition-colors"
-              aria-label="Search"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-              </svg>
+          <div className="ml-auto flex items-center gap-1">
+            <button onClick={() => setShowSearch(true)} className="flex min-w-[44px] items-center justify-center rounded-md p-2 hover:bg-[var(--bg-hover)]" aria-label={t('search')}>
+              <Icon name="search" />
             </button>
+            <NotificationBell key={user?.id} />
+            <Link href={user && user.role !== 'reader' ? '/dashboard' : '/write'} className="btn-secondary hidden text-sm sm:inline-flex">
+              <Icon name="pen" className="h-4 w-4" /> {t('write')}
+            </Link>
+            {!loading && !unsure && !user && (
+              <Link href="/auth/login" className="btn-primary whitespace-nowrap text-sm">{t('signIn')}</Link>
+            )}
 
-            <button
-              onClick={() => setTheme(nextTheme)}
-              className="p-2 rounded-lg hover:bg-[var(--bg-secondary)] transition-colors text-lg"
-              aria-label="Toggle theme"
-            >
-              {themeIcon}
-            </button>
+            <div className="relative" ref={menuRef}>
+              <button
+                onClick={() => setShowMenu((open) => !open)}
+                aria-expanded={showMenu}
+                aria-label={t('menu')}
+                className="flex min-w-[44px] items-center justify-center rounded-md p-2 hover:bg-[var(--bg-hover)]"
+              >
+                {user ? <Avatar name={user.display_name || user.username} src={user.avatar_url} className="h-7 w-7 text-xs" /> : <Icon name="menu" />}
+              </button>
 
-            <NotificationBell />
-
-            {/* Auth */}
-            {!authLoading && (
-              user ? (
-                <div className="relative">
-                  <button
-                    onClick={() => setShowUserMenu(!showUserMenu)}
-                    className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-[var(--bg-secondary)] transition-colors"
-                  >
-                    {user.avatar_url ? (
-                      <img src={user.avatar_url} alt="" className="w-7 h-7 rounded-full" />
-                    ) : (
-                      <div className="w-7 h-7 rounded-full bg-brand-600 flex items-center justify-center text-xs font-bold text-white">
-                        {user.display_name[0]?.toUpperCase()}
-                      </div>
-                    )}
-                  </button>
-                  {showUserMenu && (
-                    <>
-                      <div className="fixed inset-0 z-40" onClick={() => setShowUserMenu(false)} />
-                      <div className="absolute right-0 top-full mt-2 w-48 bg-[var(--bg-secondary)] border border-[var(--border-color)] rounded-xl shadow-xl z-50 py-1">
-                        <div className="px-4 py-2 border-b border-[var(--border-color)]">
-                          <p className="font-medium text-sm truncate">{user.display_name}</p>
-                          <p className="text-xs text-[var(--text-muted)] capitalize">{user.role}</p>
-                        </div>
-                        <Link href="/library" className="block px-4 py-2 text-sm hover:bg-[var(--bg-hover)] transition-colors" onClick={() => setShowUserMenu(false)}>
-                          My Library
-                        </Link>
-                        <Link href="/dashboard" className="block px-4 py-2 text-sm hover:bg-[var(--bg-hover)] transition-colors" onClick={() => setShowUserMenu(false)}>
-                          Dashboard
-                        </Link>
-                        <Link href="/settings" className="block px-4 py-2 text-sm hover:bg-[var(--bg-hover)] transition-colors" onClick={() => setShowUserMenu(false)}>
-                          Settings
-                        </Link>
-                        {user.role === 'admin' && (
-                          <Link href="/admin/reports" className="block px-4 py-2 text-sm hover:bg-[var(--bg-hover)] transition-colors" onClick={() => setShowUserMenu(false)}>
-                            Admin
-                          </Link>
-                        )}
-                        <Link href={`/user/${user.username}`} className="block px-4 py-2 text-sm hover:bg-[var(--bg-hover)] transition-colors" onClick={() => setShowUserMenu(false)}>
-                          Profile
-                        </Link>
-                        <button
-                          onClick={async () => { setShowUserMenu(false); await logout(); }}
-                          className="w-full text-left px-4 py-2 text-sm text-red-400 hover:bg-[var(--bg-hover)] transition-colors"
-                        >
-                          Sign Out
-                        </button>
-                      </div>
-                    </>
+              {showMenu && (
+                <div className="card animate-slide-up absolute right-0 top-full mt-2 w-72 p-2 shadow-xl">
+                  {user && (
+                    <div className="border-b border-[var(--border-color)] pb-2 mb-2">
+                      <p className="truncate px-3 py-1 font-semibold">{user.display_name || user.username}</p>
+                      {item(`/user/${user.username}`, 'user', t('profile'))}
+                      {user.role === 'admin' && item('/admin/reports', 'flag', t('admin'))}
+                      {item('/settings', 'gear', t('settings'))}
+                    </div>
+                  )}
+                  <div className="md:hidden">
+                    {item('/rankings', 'chart', t('rankings'))}
+                    {item('/challenges', 'flag', t('challenges'))}
+                  </div>
+                  <Choice label={t('language')}>
+                    {LOCALES.map((code) => (
+                      <Option key={code} on={code === locale} onClick={() => chooseLanguage(code)}><span lang={code} className="language-name">{LOCALE_NAMES[code]}</span></Option>
+                    ))}
+                  </Choice>
+                  <Choice label={t('theme')}>
+                    {(Object.keys(THEME_KEYS) as ReadingTheme[]).map((name) => (
+                      <Option key={name} on={name === theme} onClick={() => setTheme(name)}>{t(THEME_KEYS[name])}</Option>
+                    ))}
+                  </Choice>
+                  {user && (
+                    <button onClick={() => logout().catch((err) => toast(errorText(err, t), 'error'))} className="mt-1 w-full rounded-md px-3 py-2 text-left text-sm text-[var(--accent)] hover:bg-[var(--bg-hover)]">
+                      {t('signOut')}
+                    </button>
                   )}
                 </div>
-              ) : (
-                <Link
-                  href="/auth/login"
-                  className="btn-primary px-4 py-1.5 text-sm"
-                >
-                  Sign In
-                </Link>
-              )
-            )}
+              )}
+            </div>
           </div>
         </div>
       </header>
-
       {showSearch && <SearchModal onClose={() => setShowSearch(false)} />}
     </>
+  );
+}
+
+export function Choice({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="px-3 py-2" role="group" aria-label={label}>
+      <p className="mb-1.5 text-xs text-[var(--text-muted)]">{label}</p>
+      <div className="flex gap-1 rounded-md bg-[var(--bg-secondary)] p-1">{children}</div>
+    </div>
+  );
+}
+
+export function Option({ on, children, ...props }: { on: boolean } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      className={`flex-1 whitespace-nowrap rounded px-1.5 py-1.5 text-xs font-semibold transition-colors ${on ? 'bg-[var(--bg-card)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'}`}
+      {...props}
+    >
+      {children}
+    </button>
   );
 }

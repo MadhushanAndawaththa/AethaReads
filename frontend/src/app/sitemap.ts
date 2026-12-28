@@ -1,62 +1,32 @@
 import type { MetadataRoute } from 'next';
+import { api } from '@/lib/api';
+import { NOVEL_TYPES } from '@/lib/types';
+import { isOnePart, siteUrl, storyPath } from '@/lib/utils';
 
-const BASE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'https://aethareads.com';
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
+export const dynamic = 'force-dynamic';
 
-interface Novel {
-  slug: string;
-  updated_at: string;
-}
-
-interface PaginatedResponse {
-  data: Novel[];
-  total: number;
-  page: number;
-  per_page: number;
-}
-
-async function fetchAllNovelSlugs(): Promise<{ slug: string; updatedAt: string }[]> {
-  const PAGE_SIZE = 100;
-  const results: { slug: string; updatedAt: string }[] = [];
-  let page = 1;
-
-  while (true) {
-    try {
-      const res = await fetch(
-        `${API_URL}/api/novels?page=${page}&per_page=${PAGE_SIZE}&status=ongoing,completed`,
-        { next: { revalidate: 3600 } },
-      );
-      if (!res.ok) break;
-      const json: PaginatedResponse = await res.json();
-      const novels = json.data ?? [];
-      for (const n of novels) {
-        results.push({ slug: n.slug, updatedAt: n.updated_at });
-      }
-      if (novels.length < PAGE_SIZE) break;
-      page++;
-    } catch {
-      break;
-    }
-  }
-  return results;
-}
+// One sitemap file may hold 50,000 addresses; newest stories come first.
+const MAX_URLS = 45_000;
+const PER_PAGE = 50;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const staticPages: MetadataRoute.Sitemap = [
-    { url: BASE_URL, lastModified: new Date(), changeFrequency: 'daily', priority: 1.0 },
-    { url: `${BASE_URL}/browse`, lastModified: new Date(), changeFrequency: 'hourly', priority: 0.9 },
-    { url: `${BASE_URL}/library`, lastModified: new Date(), changeFrequency: 'daily', priority: 0.7 },
-    { url: `${BASE_URL}/auth/login`, lastModified: new Date(), changeFrequency: 'monthly', priority: 0.3 },
-    { url: `${BASE_URL}/auth/register`, lastModified: new Date(), changeFrequency: 'monthly', priority: 0.3 },
-  ];
+  const base = siteUrl();
+  const entries: MetadataRoute.Sitemap = ['', '/browse', '/rankings', '/challenges', '/write', '/about'].map((path) => ({ url: base + path }));
+  const [genres, challenges] = await Promise.all([api.getGenres(), api.getChallenges()]);
+  for (const type of NOVEL_TYPES) entries.push({ url: `${base}/browse?type=${type}` });
+  for (const genre of genres.data) entries.push({ url: `${base}/browse?genre=${genre.slug}` });
+  for (const challenge of challenges.data) entries.push({ url: `${base}/challenges/${challenge.slug}` });
 
-  const novels = await fetchAllNovelSlugs();
-  const novelPages: MetadataRoute.Sitemap = novels.map(({ slug, updatedAt }) => ({
-    url: `${BASE_URL}/novel/${slug}`,
-    lastModified: new Date(updatedAt),
-    changeFrequency: 'weekly' as const,
-    priority: 0.8,
-  }));
-
-  return [...staticPages, ...novelPages];
+  for (let page = 1; entries.length < MAX_URLS; page++) {
+    const { data, total_pages: pages } = await api.getNovels({ sort: 'updated', per_page: PER_PAGE, page });
+    for (const novel of data) {
+      const lastModified = novel.last_chapter_at ?? novel.updated_at;
+      entries.push({ url: base + storyPath(novel), lastModified });
+      if (isOnePart(novel)) continue;
+      // Chapters are numbered from one without gaps unless an author deletes one.
+      for (let n = 1; n <= novel.chapter_count && entries.length < MAX_URLS; n++) entries.push({ url: `${base}/novel/${novel.slug}/${n}` });
+    }
+    if (page >= pages) break;
+  }
+  return entries;
 }

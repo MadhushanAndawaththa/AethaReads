@@ -1,93 +1,84 @@
-import { api } from '@/lib/api';
-import { NovelCard } from '@/components/NovelCard';
-import { BrowseFilters } from '@/components/BrowseFilters';
-import { Pagination } from '@/components/Pagination';
 import type { Metadata } from 'next';
-import type { Genre } from '@/lib/types';
-import { SITE_NAME } from '@/lib/utils';
+import Link from 'next/link';
+import { Filters } from '@/components/Filters';
+import { StoryLanguages } from '@/components/Languages';
+import { Empty, NovelRow, PoemCard } from '@/components/novels';
+import { adultAllowed } from '@/lib/adult-server';
+import { api } from '@/lib/api';
+import { browseUrl, kindUrl, type FilterValues } from '@/lib/browse';
+import { isStoryLanguage } from '@/lib/i18n';
+import { getI18n, storyLanguage } from '@/lib/i18n-server';
+import { NOVEL_TYPES } from '@/lib/types';
+import { genreName } from '@/lib/utils';
 
-export const metadata: Metadata = {
-  title: `Browse Novels | ${SITE_NAME}`,
-  description: 'Browse our entire catalog of web novels. Filter by genre, status, and sort by popularity or latest updates.',
-};
+type Search = Promise<Record<string, string | string[] | undefined>>;
+const KEYS = ['sort', 'status', 'genre', 'language', 'type', 'length', 'tag'] as const;
 
-export const revalidate = 60;
-
-interface BrowsePageProps {
-  searchParams: Promise<{
-    page?: string;
-    sort?: string;
-    status?: string;
-    genre?: string;
-    language?: string;
-  }>;
+async function readValues(searchParams: Search) {
+  const params = await searchParams;
+  const one = (key: string) => (Array.isArray(params[key]) ? params[key][0] : params[key]);
+  const values: FilterValues = {};
+  for (const key of KEYS) if (one(key)) values[key] = one(key);
+  // A tag leads to its stories in every language. Otherwise the story it was pressed on could be missing.
+  if (values.tag || !isStoryLanguage(values.language)) delete values.language;
+  return { values, kind: NOVEL_TYPES.find((name) => name === values.type), page: Math.max(1, Number.parseInt(one('page') ?? '1', 10) || 1) };
 }
 
-export default async function BrowsePage({ searchParams }: BrowsePageProps) {
-  const params = await searchParams;
-  const page = Number(params.page) || 1;
-  const sort = params.sort || 'updated';
-  const status = params.status || 'all';
-  const genre = params.genre || '';
-  const language = params.language || '';
+export async function generateMetadata({ searchParams }: { searchParams: Search }): Promise<Metadata> {
+  const { t } = await getI18n();
+  const { values, kind, page } = await readValues(searchParams);
+  // Search engines should index the pages for genres and kinds, not every combination of filters.
+  const only = Object.keys(values).filter((key) => key !== 'language');
+  const canonical = only.length === 1 && (values.genre || kind) ? browseUrl({ ...values, language: undefined }) : '/browse';
+  return { title: values.tag ? `#${values.tag}` : t(kind ? `types_${kind}` : 'browse'), alternates: { canonical }, robots: page > 1 ? { index: false } : undefined };
+}
 
-  let novelsData;
-  try {
-    novelsData = await api.getNovels({
-      page,
-      per_page: 24,
-      sort,
-      status,
-      genre,
-      language,
-    });
-  } catch {
-    novelsData = { data: [], page: 1, per_page: 24, total: 0, total_pages: 0 };
-  }
-
-  let genres: Genre[];
-  try {
-    const res = await api.getGenres();
-    genres = res.data || [];
-  } catch {
-    genres = [];
-  }
+export default async function BrowsePage({ searchParams }: { searchParams: Search }) {
+  const { t, locale } = await getI18n();
+  const { values, kind, page } = await readValues(searchParams);
+  const language = values.tag ? 'all' : await storyLanguage(values.language);
+  const adult = await adultAllowed();
+  const [result, genres] = await Promise.all([api.getNovels({ ...values, language, adult, page, per_page: 20 }), api.getGenres()]);
+  const genre = genres.data.find((item) => item.slug === values.genre);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-6">
-      <h1 className="text-2xl font-bold mb-6">Browse Novels</h1>
-
-      <BrowseFilters
-        currentSort={sort}
-        currentStatus={status}
-        currentGenre={genre}
-        currentLanguage={language}
-        genres={genres}
-      />
-
-      {novelsData.data.length > 0 ? (
-        <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4 mt-6">
-            {novelsData.data.map((novel) => (
-              <NovelCard key={novel.id} novel={novel} />
-            ))}
-          </div>
-
-          {novelsData.total_pages > 1 && (
-            <Pagination
-              currentPage={novelsData.page}
-              totalPages={novelsData.total_pages}
-              basePath="/browse"
-              params={{ sort, status, genre, language }}
-            />
-          )}
-        </>
-      ) : (
-        <div className="card p-12 text-center text-[var(--text-muted)] mt-6">
-          <p className="text-lg mb-2">No novels found</p>
-          <p className="text-sm">Try adjusting your filters.</p>
+    <div className="mx-auto max-w-6xl px-4 py-8">
+      <div className="mb-4 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+        <div className="min-w-0">
+          <h1 className="font-display text-3xl font-extrabold">{values.tag ? `#${values.tag}` : genre ? genreName(genre, locale) : t(kind ? `types_${kind}` : 'browse')}</h1>
+          <p className="text-sm text-[var(--text-muted)]">{t('results', { n: result.total })}</p>
         </div>
-      )}
+        {!values.tag && <StoryLanguages on={language} path={browseUrl({ ...values, language: undefined })} />}
+      </div>
+      <nav aria-label={t('type')} className="mb-6 flex flex-wrap gap-2">
+        {[undefined, ...NOVEL_TYPES].map((type) => (
+          <Link key={type ?? 'all'} href={kindUrl(values, type)} aria-current={type === kind ? 'page' : undefined} className={`chip ${type === kind ? 'chip-on' : ''}`}>{t(type ? `types_${type}` : 'all')}</Link>
+        ))}
+      </nav>
+      <div className="gap-10 lg:grid lg:grid-cols-[14rem_minmax(0,1fr)]">
+        <aside className="mb-4 lg:sticky lg:top-20 lg:self-start"><Filters values={values} genres={genres.data} adult={adult} /></aside>
+        <div>
+          {result.data.length === 0
+            ? (
+              <Empty title={t('noResults')}>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {language !== 'all' && <Link href={browseUrl({ ...values, language: 'all' })} className="btn-secondary">{t('allLanguages')}</Link>}
+                  {Object.keys(values).some((key) => key !== 'language') && <Link href={browseUrl({ language: values.language })} className="btn-secondary">{t('clear')}</Link>}
+                </div>
+              </Empty>
+            )
+            : kind === 'poetry'
+              ? <div className="grid gap-4 sm:grid-cols-2">{result.data.map((novel) => <PoemCard key={novel.id} novel={novel} t={t} />)}</div>
+              : <div className="border-t border-[var(--border-color)]">{result.data.map((novel) => <NovelRow key={novel.id} novel={novel} t={t} />)}</div>}
+          {result.total_pages > 1 && (
+            <div className="mt-6 flex items-center justify-between gap-4 text-sm">
+              {page > 1 ? <Link href={browseUrl(values, page - 1)} className="btn-secondary" rel="prev">{t('previous')}</Link> : <span />}
+              <span className="text-[var(--text-muted)]">{t('pageOf', { a: page, b: result.total_pages })}</span>
+              {page < result.total_pages ? <Link href={browseUrl(values, page + 1)} className="btn-secondary" rel="next">{t('next')}</Link> : <span />}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

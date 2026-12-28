@@ -14,5 +14,6 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },
-  reporter: [['list'], ['html', { open: 'never' }]],
+  // On GitHub, a failed test is written next to the commit.
+  reporter: [['list'], ['html', { open: 'never' }], ...(process.env.GITHUB_ACTIONS ? [['github'] as const] : [])],
 });

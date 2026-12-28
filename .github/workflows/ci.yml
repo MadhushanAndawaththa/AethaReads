@@ -30,7 +30,8 @@ jobs:
 
   # The whole site in Docker, used the way readers and writers use it.
   site:
-    runs-on: ubuntu-latest
+    # Not "latest": the browser tests run on Ubuntu 26.04 only from Playwright 1.61 on.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

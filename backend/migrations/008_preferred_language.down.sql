@@ -1,0 +1,2 @@
+ALTER TABLE users DROP COLUMN IF EXISTS story_language;
+ALTER TABLE users DROP COLUMN IF EXISTS language;

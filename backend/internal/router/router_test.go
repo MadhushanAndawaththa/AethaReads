@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"aetha-backend/internal/middleware"
+
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -14,7 +16,7 @@ func TestAuthWriteLimiterBlocksBurstRequests(t *testing.T) {
 		return c.SendStatus(http.StatusNoContent)
 	})
 
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 30; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/register", nil)
 		resp, err := app.Test(req, -1)
 		if err != nil {
@@ -32,6 +34,33 @@ func TestAuthWriteLimiterBlocksBurstRequests(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("limit request returned %d, want %d", resp.StatusCode, http.StatusTooManyRequests)
+	}
+}
+
+func TestAPILimiterIgnoresPageRendererButLimitsVisitors(t *testing.T) {
+	// app.Test connects from 0.0.0.0, so only the header half of the rule is
+	// exercised here: a request that came through a proxy is never exempt.
+	app := fiber.New(fiber.Config{ProxyHeader: fiber.HeaderXForwardedFor})
+	app.Use(apiLimiter())
+	app.Get("/api/novels", func(c *fiber.Ctx) error { return c.SendStatus(http.StatusNoContent) })
+
+	hit := func(ip string) int {
+		req := httptest.NewRequest(http.MethodGet, "/api/novels", nil)
+		req.Header.Set("X-Forwarded-For", ip)
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	for i := 0; i < 600; i++ {
+		hit("203.0.113.1")
+	}
+	if got := hit("203.0.113.1"); got != http.StatusTooManyRequests {
+		t.Fatalf("busy visitor got %d, want 429", got)
+	}
+	if got := hit("203.0.113.2"); got != http.StatusNoContent {
+		t.Fatalf("other visitor got %d, want 204", got)
 	}
 }
 
@@ -89,6 +118,30 @@ func TestCommunityWriteLimiterScopesByUserAndRoute(t *testing.T) {
 	}
 	if otherUserResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("other user request returned %d, want %d", otherUserResp.StatusCode, http.StatusNoContent)
+	}
+}
+
+func TestExpiredSessionIsRenewedInsteadOfBecomingAGuest(t *testing.T) {
+	app := fiber.New()
+	app.Get("/like", middleware.OptionalAuth("secret"), middleware.RenewSession(), func(c *fiber.Ctx) error {
+		return c.SendStatus(http.StatusNoContent)
+	})
+	for cookie, want := range map[string]int{
+		"":                                      http.StatusNoContent,    // a guest
+		"refresh_token=x":                       http.StatusUnauthorized, // the access cookie ran out
+		"access_token=expired; refresh_token=x": http.StatusUnauthorized,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/like", nil)
+		if cookie != "" {
+			req.Header.Set("Cookie", cookie)
+		}
+		resp, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want {
+			t.Errorf("cookies %q got %d, want %d", cookie, resp.StatusCode, want)
+		}
 	}
 }
 

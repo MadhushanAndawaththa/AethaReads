@@ -4,13 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/mail"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -26,17 +31,47 @@ import (
 
 const pwResetTTL = 15 * time.Minute
 const emailVerificationTTL = 24 * time.Hour
+const oauthStateCookie = "oauth_state"
+const maxEmailLength = 255
 
-type AuthHandler struct {
-	userRepo *repository.UserRepository
-	cfg      *config.AuthConfig
-	rdb      *redis.Client
-	emailSvc *email.Service
-	auditRepo *repository.AuditRepository
+// Usernames appear in profile links, so they stay URL-safe.
+var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{3,30}$`)
+
+// readEmail gives an address the form in which accounts keep it, or "" if it is none.
+func readEmail(typed string) string {
+	typed = strings.TrimSpace(strings.ToLower(typed))
+	if address, err := mail.ParseAddress(typed); err != nil || address.Address != typed || len(typed) > maxEmailLength {
+		return ""
+	}
+	return typed
 }
 
-func NewAuthHandler(ur *repository.UserRepository, cfg *config.AuthConfig, rdb *redis.Client, emailSvc *email.Service, auditRepo *repository.AuditRepository) *AuthHandler {
-	return &AuthHandler{userRepo: ur, cfg: cfg, rdb: rdb, emailSvc: emailSvc, auditRepo: auditRepo}
+func validatePassword(password string) error {
+	if len(password) < 8 {
+		return fmt.Errorf("Password must be at least 8 characters")
+	}
+	if len(password) > 72 { // bcrypt limit, in bytes
+		return fmt.Errorf("Password is too long (72 bytes at most)")
+	}
+	return nil
+}
+
+// GET /api/config — what this installation supports
+func (h *AuthHandler) GetConfig(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"google_login": h.cfg.GoogleClientID != ""})
+}
+
+type AuthHandler struct {
+	userRepo  *repository.UserRepository
+	cfg       *config.AuthConfig
+	rdb       *redis.Client
+	emailSvc  *email.Service
+	auditRepo *repository.AuditRepository
+	author    *AuthorHandler
+}
+
+func NewAuthHandler(ur *repository.UserRepository, cfg *config.AuthConfig, rdb *redis.Client, emailSvc *email.Service, auditRepo *repository.AuditRepository, author *AuthorHandler) *AuthHandler {
+	return &AuthHandler{userRepo: ur, cfg: cfg, rdb: rdb, emailSvc: emailSvc, auditRepo: auditRepo, author: author}
 }
 
 // POST /api/auth/register
@@ -46,26 +81,28 @@ func (h *AuthHandler) Register(c *fiber.Ctx) error {
 		return c.Status(400).JSON(models.ErrorResponse{Error: "Invalid request body"})
 	}
 
-	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
 	req.Username = strings.TrimSpace(req.Username)
 
 	// Validate
 	if req.Email == "" || req.Username == "" || req.Password == "" {
 		return c.Status(400).JSON(models.ErrorResponse{Error: "Email, username, and password are required"})
 	}
-	if len(req.Password) < 8 {
-		return c.Status(400).JSON(models.ErrorResponse{Error: "Password must be at least 8 characters"})
+	if req.Email = readEmail(req.Email); req.Email == "" {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Enter a valid email address"})
 	}
-	if len(req.Username) < 3 || len(req.Username) > 30 {
-		return c.Status(400).JSON(models.ErrorResponse{Error: "Username must be 3-30 characters"})
+	if err := validatePassword(req.Password); err != nil {
+		return c.Status(400).JSON(models.ErrorResponse{Error: err.Error()})
+	}
+	if !usernamePattern.MatchString(req.Username) {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Username must be 3-30 letters, numbers or underscores (a-z). You can set a Sinhala or Tamil display name later."})
 	}
 
 	// Check uniqueness
 	if _, err := h.userRepo.GetByEmail(c.Context(), req.Email); err == nil {
-		return c.Status(409).JSON(models.ErrorResponse{Error: "Email already registered"})
+		return emailTaken(c)
 	}
 	if _, err := h.userRepo.GetByUsername(c.Context(), req.Username); err == nil {
-		return c.Status(409).JSON(models.ErrorResponse{Error: "Username already taken"})
+		return c.Status(409).JSON(models.ErrorResponse{Error: "Username already taken", Code: "name_taken"})
 	}
 
 	user, err := h.userRepo.Create(c.Context(), &req)
@@ -73,9 +110,13 @@ func (h *AuthHandler) Register(c *fiber.Ctx) error {
 		log.Printf("register error: %v", err)
 		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to create account"})
 	}
+	h.shareLanguage(c, user)
 
-	if token, err := h.userRepo.CreateEmailVerificationToken(c.Context(), user.ID, emailVerificationTTL); err == nil {
-		go h.sendVerificationEmail(user.Email, user.DisplayName, token)
+	if !h.cfg.RequireEmailVerification {
+		// Nothing to verify against without a mail server.
+	} else if token, err := h.userRepo.CreateEmailVerificationToken(c.Context(), user.ID, user.Email, emailVerificationTTL); err == nil {
+		h.mayMail(c.Context(), "verify", user.ID) // the first of the messages that are counted
+		go h.sendVerificationEmail(user.Email, user.Username, readerLanguage(c, user.Language), token)
 	} else {
 		log.Printf("register verification token error: %v", err)
 	}
@@ -94,28 +135,35 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
 	ip := c.IP()
 
+	if len(req.Email) > maxEmailLength {
+		return c.Status(401).JSON(models.ErrorResponse{Error: "Invalid email or password", Code: "wrong_login"})
+	}
 	if !middleware.CheckLoginAllowed(c.Context(), h.rdb, req.Email, ip) {
 		return c.Status(429).JSON(models.ErrorResponse{Error: "Too many failed login attempts. Please try again in 15 minutes."})
 	}
 
 	user, err := h.userRepo.GetByEmail(c.Context(), req.Email)
+	if err != nil && !repository.IsNotFound(err) {
+		return middleware.AccountError(c, err) // nobody guessed a password wrong
+	}
 	if err != nil {
 		middleware.RecordFailedLogin(c.Context(), h.rdb, req.Email, ip)
 		h.audit("", "auth.login_failed", "user", "", map[string]any{"email": req.Email, "ip": ip})
-		return c.Status(401).JSON(models.ErrorResponse{Error: "Invalid email or password"})
+		return c.Status(401).JSON(models.ErrorResponse{Error: "Invalid email or password", Code: "wrong_login"})
 	}
 
 	if !h.userRepo.CheckPassword(user, req.Password) {
 		middleware.RecordFailedLogin(c.Context(), h.rdb, req.Email, ip)
 		h.audit(user.ID, "auth.login_failed", "user", user.ID, map[string]any{"ip": ip})
-		return c.Status(401).JSON(models.ErrorResponse{Error: "Invalid email or password"})
+		return c.Status(401).JSON(models.ErrorResponse{Error: "Invalid email or password", Code: "wrong_login"})
 	}
-	if err := h.userRepo.EnsureCanAuthenticate(user); err != nil {
-		return c.Status(403).JSON(models.ErrorResponse{Error: err.Error()})
+	if user.SuspendedAt != nil {
+		return middleware.SuspendedError(c, user)
 	}
 
 	middleware.ClearLoginAttempts(c.Context(), h.rdb, req.Email, ip)
 	h.audit(user.ID, "auth.login", "user", user.ID, map[string]any{"ip": ip})
+	h.shareLanguage(c, user)
 	return h.issueTokens(c, user)
 }
 
@@ -124,7 +172,19 @@ func (h *AuthHandler) GoogleRedirect(c *fiber.Ctx) error {
 	if h.cfg.GoogleClientID == "" {
 		return c.Status(501).JSON(models.ErrorResponse{Error: "Google OAuth not configured"})
 	}
+	// The state ties the callback to this browser, so nobody can be tricked into
+	// signing in to someone else's account.
+	stateBytes := make([]byte, 24)
+	if _, err := rand.Read(stateBytes); err != nil {
+		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to start Google sign-in"})
+	}
+	state := hex.EncodeToString(stateBytes)
+	c.Cookie(&fiber.Cookie{
+		Name: oauthStateCookie, Value: state, Path: "/api/auth/google", HTTPOnly: true,
+		Secure: h.cfg.CookieSecure, SameSite: "Lax", Expires: time.Now().Add(10 * time.Minute),
+	})
 	params := url.Values{
+		"state":         {state},
 		"client_id":     {h.cfg.GoogleClientID},
 		"redirect_uri":  {h.cfg.GoogleRedirectURL},
 		"response_type": {"code"},
@@ -136,13 +196,23 @@ func (h *AuthHandler) GoogleRedirect(c *fiber.Ctx) error {
 
 // GET /api/auth/google/callback — exchange code for tokens
 func (h *AuthHandler) GoogleCallback(c *fiber.Ctx) error {
-	code := c.Query("code")
-	if code == "" {
-		return c.Status(400).JSON(models.ErrorResponse{Error: "Missing authorization code"})
+	if h.cfg.GoogleClientID == "" {
+		return c.Status(501).JSON(models.ErrorResponse{Error: "Google OAuth not configured"})
 	}
+	failed := h.cfg.FrontendURL + "/auth/login?error=google"
+	state := c.Cookies(oauthStateCookie)
+	c.Cookie(&fiber.Cookie{
+		Name: oauthStateCookie, Path: "/api/auth/google", HTTPOnly: true,
+		Secure: h.cfg.CookieSecure, SameSite: "Lax", Expires: time.Now().Add(-time.Hour),
+	})
+	code := c.Query("code")
+	if code == "" || state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(c.Query("state"))) != 1 {
+		return c.Redirect(failed)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
 
 	// Exchange code for token
-	tokenResp, err := http.PostForm("https://oauth2.googleapis.com/token", url.Values{
+	tokenResp, err := client.PostForm("https://oauth2.googleapis.com/token", url.Values{
 		"code":          {code},
 		"client_id":     {h.cfg.GoogleClientID},
 		"client_secret": {h.cfg.GoogleClientSecret},
@@ -151,7 +221,7 @@ func (h *AuthHandler) GoogleCallback(c *fiber.Ctx) error {
 	})
 	if err != nil {
 		log.Printf("google token exchange error: %v", err)
-		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to authenticate with Google"})
+		return c.Redirect(failed)
 	}
 	defer tokenResp.Body.Close()
 
@@ -161,42 +231,51 @@ func (h *AuthHandler) GoogleCallback(c *fiber.Ctx) error {
 		IDToken     string `json:"id_token"`
 	}
 	if err := json.Unmarshal(body, &tokenData); err != nil || tokenData.AccessToken == "" {
-		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to parse Google response"})
+		log.Printf("google token exchange answered %s", tokenResp.Status)
+		return c.Redirect(failed)
 	}
 
 	// Fetch user info
 	req, _ := http.NewRequest("GET", "https://www.googleapis.com/oauth2/v2/userinfo", nil)
 	req.Header.Set("Authorization", "Bearer "+tokenData.AccessToken)
-	client := &http.Client{Timeout: 10 * time.Second}
 	infoResp, err := client.Do(req)
 	if err != nil {
-		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to fetch Google user info"})
+		log.Printf("google user info error: %v", err)
+		return c.Redirect(failed)
 	}
 	defer infoResp.Body.Close()
 
 	var googleUser struct {
-		ID      string `json:"id"`
-		Email   string `json:"email"`
-		Name    string `json:"name"`
-		Picture string `json:"picture"`
+		ID       string `json:"id"`
+		Email    string `json:"email"`
+		Verified bool   `json:"verified_email"`
+		Name     string `json:"name"`
+		Picture  string `json:"picture"`
 	}
 	if err := json.NewDecoder(infoResp.Body).Decode(&googleUser); err != nil {
-		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to parse user info"})
+		log.Printf("google user info error: %v", err)
+		return c.Redirect(failed)
 	}
 
-	user, err := h.userRepo.FindOrCreateOAuth(c.Context(), "google", googleUser.ID, googleUser.Email, googleUser.Name, googleUser.Picture)
+	if googleUser.ID == "" || googleUser.Email == "" || !googleUser.Verified {
+		return c.Redirect(failed)
+	}
+
+	user, err := h.userRepo.FindOrCreateOAuth(c.Context(), "google", googleUser.ID, strings.ToLower(googleUser.Email), googleUser.Name, googleUser.Picture)
 	if err != nil {
 		log.Printf("google oauth user error: %v", err)
-		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to create account"})
+		return c.Redirect(failed)
 	}
-	if err := h.userRepo.EnsureCanAuthenticate(user); err != nil {
-		return c.Status(403).JSON(models.ErrorResponse{Error: err.Error()})
+	if user.SuspendedAt != nil {
+		return c.Redirect(h.cfg.FrontendURL + "/auth/login?error=suspended")
 	}
 	h.audit(user.ID, "auth.oauth_login", "user", user.ID, map[string]any{"provider": "google"})
+	h.shareLanguage(c, user)
 
 	// After OAuth, redirect to frontend with user logged in
 	if err := h.setTokenCookies(c, user); err != nil {
-		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to issue tokens"})
+		log.Printf("google sign-in error: %v", err)
+		return c.Redirect(failed)
 	}
 	return c.Redirect(fmt.Sprintf("%s/auth/callback", h.cfg.FrontendURL))
 }
@@ -209,11 +288,14 @@ func (h *AuthHandler) Refresh(c *fiber.Ctx) error {
 	}
 
 	user, err := h.userRepo.ValidateRefreshToken(c.Context(), refreshToken)
-	if err != nil {
-		return c.Status(401).JSON(models.ErrorResponse{Error: "Invalid or expired refresh token"})
+	if errors.Is(err, sql.ErrNoRows) {
+		h.clearTokenCookies(c)
 	}
-	if err := h.userRepo.EnsureCanAuthenticate(user); err != nil {
-		return c.Status(403).JSON(models.ErrorResponse{Error: err.Error()})
+	if err != nil {
+		return middleware.AccountError(c, err)
+	}
+	if user.SuspendedAt != nil {
+		return middleware.SuspendedError(c, user)
 	}
 
 	return h.issueTokens(c, user)
@@ -227,33 +309,17 @@ func (h *AuthHandler) Logout(c *fiber.Ctx) error {
 		h.audit(userID, "auth.logout", "user", userID, nil)
 	}
 
-	// Clear cookies
-	accessCookie := &fiber.Cookie{
-		Name:     "access_token",
-		Value:    "",
-		Expires:  time.Now().Add(-1 * time.Hour),
-		HTTPOnly: true,
-		Secure:   h.cfg.CookieSecure,
-		SameSite: "Lax",
-		Path:     "/",
-	}
-	refreshCookie := &fiber.Cookie{
-		Name:     "refresh_token",
-		Value:    "",
-		Expires:  time.Now().Add(-1 * time.Hour),
-		HTTPOnly: true,
-		Secure:   h.cfg.CookieSecure,
-		SameSite: "Lax",
-		Path:     "/",
-	}
-	if h.cfg.CookieDomain != "" {
-		accessCookie.Domain = h.cfg.CookieDomain
-		refreshCookie.Domain = h.cfg.CookieDomain
-	}
-	c.Cookie(accessCookie)
-	c.Cookie(refreshCookie)
-
+	h.clearTokenCookies(c)
 	return c.JSON(fiber.Map{"message": "Logged out"})
+}
+
+func (h *AuthHandler) clearTokenCookies(c *fiber.Ctx) {
+	for _, name := range []string{"access_token", "refresh_token"} {
+		c.Cookie(&fiber.Cookie{
+			Name: name, Path: "/", Domain: h.cfg.CookieDomain, Expires: time.Now().Add(-time.Hour),
+			HTTPOnly: true, Secure: h.cfg.CookieSecure, SameSite: "Lax",
+		})
+	}
 }
 
 // GET /api/auth/me — return current user
@@ -261,11 +327,11 @@ func (h *AuthHandler) GetMe(c *fiber.Ctx) error {
 	userID := middleware.GetUserID(c)
 	user, err := h.userRepo.GetByID(c.Context(), userID)
 	if err != nil {
-		return c.Status(401).JSON(models.ErrorResponse{Error: "User not found"})
+		return middleware.AccountError(c, err)
 	}
 
 	return c.JSON(models.AuthResponse{
-		User:      toPublicUser(user),
+		User:      h.publicUser(user),
 		CSRFToken: middleware.GenerateCSRFToken(user.ID, h.cfg.JWTSecret),
 	})
 }
@@ -283,10 +349,13 @@ func (h *AuthHandler) ForgotPassword(c *fiber.Ctx) error {
 
 	// Always respond with the same message to prevent email enumeration
 	user, err := h.userRepo.GetByEmail(c.Context(), req.Email)
-	if err == nil && user.PasswordHash != nil {
-		token, err := h.createPasswordResetToken(c.Context(), user.ID)
+	if err != nil && !repository.IsNotFound(err) {
+		return middleware.AccountError(c, err)
+	}
+	if err == nil && user.PasswordHash != nil && h.mayMail(c.Context(), "reset", user.ID) {
+		token, err := h.createPasswordResetToken(c.Context(), user)
 		if err == nil {
-			go h.sendPasswordResetEmail(user.Email, user.DisplayName, token)
+			go h.sendPasswordResetEmail(user.Email, user.Username, readerLanguage(c, user.Language), token)
 			h.audit(user.ID, "auth.password_reset_requested", "user", user.ID, nil)
 		}
 	}
@@ -303,23 +372,32 @@ func (h *AuthHandler) ResetPassword(c *fiber.Ctx) error {
 	if req.Token == "" || req.Password == "" {
 		return c.Status(400).JSON(models.ErrorResponse{Error: "Token and password are required"})
 	}
-	if len(req.Password) < 8 {
-		return c.Status(400).JSON(models.ErrorResponse{Error: "Password must be at least 8 characters"})
+	if err := validatePassword(req.Password); err != nil {
+		return c.Status(400).JSON(models.ErrorResponse{Error: err.Error()})
 	}
 
-	userID, err := h.consumePasswordResetToken(c.Context(), req.Token)
+	user, err := h.checkPasswordResetToken(c.Context(), req.Token)
+	if err != nil && !repository.IsNotFound(err) {
+		return middleware.AccountError(c, err)
+	}
 	if err != nil {
-		return c.Status(400).JSON(models.ErrorResponse{Error: "Invalid or expired reset token"})
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Invalid or expired reset token", Code: "link_expired"})
 	}
 
-	if err := h.userRepo.UpdatePassword(c.Context(), userID, req.Password); err != nil {
+	if err := h.userRepo.UpdatePassword(c.Context(), user.ID, req.Password); err != nil {
 		log.Printf("reset password error: %v", err)
 		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to update password"})
 	}
+	if !user.EmailVerified {
+		// Only the owner of the address could open the link.
+		_ = h.userRepo.MarkEmailVerified(c.Context(), user.ID)
+	}
 
 	// Revoke all sessions for security
-	_ = h.userRepo.RevokeAllRefreshTokens(c.Context(), userID)
-	h.audit(userID, "auth.password_reset_completed", "user", userID, nil)
+	_ = h.userRepo.RevokeAllRefreshTokens(c.Context(), user.ID)
+	// People come here after too many wrong passwords. The new one must work at once.
+	middleware.ClearLoginAttempts(c.Context(), h.rdb, user.Email, c.IP())
+	h.audit(user.ID, "auth.password_reset_completed", "user", user.ID, nil)
 
 	return c.JSON(fiber.Map{"message": "Password updated successfully. Please log in with your new password."})
 }
@@ -334,14 +412,21 @@ func (h *AuthHandler) VerifyEmail(c *fiber.Ctx) error {
 		return c.Status(400).JSON(models.ErrorResponse{Error: "Token is required"})
 	}
 
-	userID, err := h.userRepo.ConsumeEmailVerificationToken(c.Context(), req.Token)
+	confirmed, err := h.userRepo.ConfirmEmail(c.Context(), req.Token)
+	if repository.IsTaken(err) {
+		return emailTaken(c) // somebody signed up with it while the link was waiting
+	}
+	if err != nil && !repository.IsNotFound(err) {
+		return middleware.AccountError(c, err)
+	}
 	if err != nil {
-		return c.Status(400).JSON(models.ErrorResponse{Error: "Invalid or expired verification token"})
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Invalid or expired verification token", Code: "link_expired"})
 	}
-	if err := h.userRepo.MarkEmailVerified(c.Context(), userID); err != nil {
-		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to verify email"})
+	if confirmed.Email == confirmed.Before {
+		h.audit(confirmed.UserID, "auth.email_verified", "user", confirmed.UserID, nil)
+	} else {
+		h.audit(confirmed.UserID, "auth.email_changed", "user", confirmed.UserID, map[string]any{"before": confirmed.Before})
 	}
-	h.audit(userID, "auth.email_verified", "user", userID, nil)
 
 	return c.JSON(fiber.Map{"message": "Email verified successfully."})
 }
@@ -351,21 +436,96 @@ func (h *AuthHandler) ResendVerification(c *fiber.Ctx) error {
 	userID := middleware.GetUserID(c)
 	user, err := h.userRepo.GetByID(c.Context(), userID)
 	if err != nil {
-		return c.Status(404).JSON(models.ErrorResponse{Error: "User not found"})
+		return missing(c, err, "User")
 	}
 	if user.EmailVerified || user.PasswordHash == nil {
 		return c.JSON(fiber.Map{"message": "Email verification is already complete."})
 	}
+	if !h.mayMail(c.Context(), "verify", user.ID) {
+		return c.Status(429).JSON(models.ErrorResponse{Error: "We have just sent you an email. Please also look into your spam folder, or try again in a few minutes."})
+	}
 
-	token, err := h.userRepo.CreateEmailVerificationToken(c.Context(), user.ID, emailVerificationTTL)
+	token, err := h.userRepo.CreateEmailVerificationToken(c.Context(), user.ID, user.Email, emailVerificationTTL)
 	if err != nil {
 		log.Printf("resend verification token error: %v", err)
 		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to send verification email"})
 	}
-	go h.sendVerificationEmail(user.Email, user.DisplayName, token)
+	go h.sendVerificationEmail(user.Email, user.Username, readerLanguage(c, user.Language), token)
 	h.audit(user.ID, "auth.email_verification_resent", "user", user.ID, nil)
 
 	return c.JSON(fiber.Map{"message": "Verification email sent."})
+}
+
+func emailTaken(c *fiber.Ctx) error {
+	return c.Status(409).JSON(models.ErrorResponse{Error: "Email already registered", Code: "email_taken"})
+}
+
+// POST /api/user/email — correct or change the address of the own account
+//
+// An address nobody has confirmed, often one with a typing mistake, makes way at once. A
+// confirmed one stays until the link in the new mailbox has been opened, and its owner hears
+// of the plan while a new password can still stop it.
+func (h *AuthHandler) ChangeEmail(c *fiber.Ctx) error {
+	var req models.ChangeEmailRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Invalid request body"})
+	}
+	if req.Email = readEmail(req.Email); req.Email == "" {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Enter a valid email address"})
+	}
+	user, err := h.userRepo.GetByID(c.Context(), middleware.GetUserID(c))
+	if err != nil {
+		return middleware.AccountError(c, err)
+	}
+	if user.PasswordHash == nil {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "This account uses the address of its Google account"})
+	}
+	if !h.userRepo.CheckPassword(user, req.Password) {
+		return c.Status(401).JSON(models.ErrorResponse{Error: "Password is incorrect", Code: "wrong_password"})
+	}
+	other, err := h.userRepo.GetByEmail(c.Context(), req.Email)
+	if err != nil && !repository.IsNotFound(err) {
+		return middleware.AccountError(c, err)
+	}
+	if err == nil && other.ID != user.ID {
+		return emailTaken(c)
+	}
+
+	mails := h.cfg.RequireEmailVerification // without a mail server there is no link to wait for
+	if req.Email == user.Email && (user.EmailVerified || !mails) {
+		// Back to the address as it is: the one that was waiting is given up.
+		if err := h.userRepo.DropEmailLinks(c.Context(), user.ID, user.Email); err != nil {
+			return refused(c, err)
+		}
+		return c.JSON(fiber.Map{"mailed": false})
+	}
+	if mails && !h.mayMail(c.Context(), "email", user.ID) {
+		return c.Status(429).JSON(models.ErrorResponse{Error: "We have just sent you an email. Please try again in a few minutes."})
+	}
+	waits := mails && user.EmailVerified
+	if !waits && req.Email != user.Email {
+		if err := h.userRepo.SetEmail(c.Context(), user.ID, req.Email); repository.IsTaken(err) {
+			return emailTaken(c)
+		} else if err != nil {
+			return refused(c, err)
+		}
+		h.audit(user.ID, "auth.email_changed", "user", user.ID, map[string]any{"before": user.Email})
+	}
+	if !mails {
+		return c.JSON(fiber.Map{"mailed": false})
+	}
+	token, err := h.userRepo.CreateEmailVerificationToken(c.Context(), user.ID, req.Email, emailVerificationTTL)
+	if err != nil {
+		return refused(c, err)
+	}
+	language := readerLanguage(c, user.Language)
+	if waits {
+		h.audit(user.ID, "auth.email_change_requested", "user", user.ID, nil)
+		go h.sendEmailChange(user, req.Email, language, token)
+	} else {
+		go h.sendVerificationEmail(req.Email, user.Username, language, token)
+	}
+	return c.JSON(fiber.Map{"mailed": true})
 }
 
 // POST /api/user/password
@@ -378,19 +538,19 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 	if strings.TrimSpace(req.CurrentPassword) == "" || strings.TrimSpace(req.NewPassword) == "" {
 		return c.Status(400).JSON(models.ErrorResponse{Error: "Current and new password are required"})
 	}
-	if len(req.NewPassword) < 8 {
-		return c.Status(400).JSON(models.ErrorResponse{Error: "Password must be at least 8 characters"})
+	if err := validatePassword(req.NewPassword); err != nil {
+		return c.Status(400).JSON(models.ErrorResponse{Error: err.Error()})
 	}
 
 	user, err := h.userRepo.GetByID(c.Context(), userID)
 	if err != nil {
-		return c.Status(404).JSON(models.ErrorResponse{Error: "User not found"})
+		return missing(c, err, "User")
 	}
 	if user.PasswordHash == nil {
 		return c.Status(400).JSON(models.ErrorResponse{Error: "Password changes are unavailable for this account"})
 	}
 	if !h.userRepo.CheckPassword(user, req.CurrentPassword) {
-		return c.Status(401).JSON(models.ErrorResponse{Error: "Current password is incorrect"})
+		return c.Status(401).JSON(models.ErrorResponse{Error: "Current password is incorrect", Code: "wrong_password"})
 	}
 	if err := h.userRepo.UpdatePassword(c.Context(), userID, req.NewPassword); err != nil {
 		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to update password"})
@@ -398,7 +558,35 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 	_ = h.userRepo.RevokeAllRefreshTokens(c.Context(), userID)
 	h.audit(userID, "auth.password_changed", "user", userID, nil)
 
+	// Every other device is signed out; this one gets a fresh session.
+	if err := h.setTokenCookies(c, user); err != nil {
+		return c.Status(500).JSON(models.ErrorResponse{Error: "Password changed. Please sign in again."})
+	}
 	return c.JSON(fiber.Map{"message": "Password changed successfully."})
+}
+
+// POST /api/user/delete — delete the own account, for good
+func (h *AuthHandler) DeleteAccount(c *fiber.Ctx) error {
+	var req models.DeleteAccountRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "Invalid request body"})
+	}
+	user, err := h.userRepo.GetByID(c.Context(), middleware.GetUserID(c))
+	if err != nil {
+		return middleware.AccountError(c, err)
+	}
+	if user.PasswordHash != nil && !h.userRepo.CheckPassword(user, req.Password) {
+		return c.Status(401).JSON(models.ErrorResponse{Error: "Password is incorrect", Code: "wrong_password"})
+	}
+	if user.PasswordHash == nil && !strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(req.Username), "@"), user.Username) {
+		return c.Status(400).JSON(models.ErrorResponse{Error: "This is not your username", Code: "wrong_name"})
+	}
+	if err := h.author.RemoveAccount(c.Context(), user); err != nil {
+		log.Printf("delete account error: %v", err)
+		return c.Status(500).JSON(models.ErrorResponse{Error: "Failed to delete the account"})
+	}
+	h.clearTokenCookies(c)
+	return c.JSON(fiber.Map{"message": "Your account is deleted"})
 }
 
 // ===================== Internal helpers =====================
@@ -412,7 +600,7 @@ func (h *AuthHandler) issueTokens(c *fiber.Ctx, user *models.User) error {
 	csrfToken := middleware.GenerateCSRFToken(user.ID, h.cfg.JWTSecret)
 
 	return c.JSON(models.AuthResponse{
-		User:        toPublicUser(user),
+		User:        h.publicUser(user),
 		AccessToken: accessToken,
 		CSRFToken:   csrfToken,
 	})
@@ -458,107 +646,87 @@ func (h *AuthHandler) setTokenCookies(c *fiber.Ctx, user *models.User) error {
 	return nil
 }
 
-func toPublicUser(u *models.User) models.UserPublic {
+// publicUser reports the email as verified when verification is switched off, so
+// the site never asks for a step that cannot be completed.
+func (h *AuthHandler) publicUser(u *models.User) models.UserPublic {
 	return models.UserPublic{
-		ID:          u.ID,
-		Username:    u.Username,
-		DisplayName: u.DisplayName,
-		AvatarURL:   u.AvatarURL,
-		Role:        u.Role,
-		Bio:         u.Bio,
-		EmailVerified: u.EmailVerified,
-		CreatedAt:   u.CreatedAt,
+		ID:            u.ID,
+		Email:         u.Email,
+		Username:      u.Username,
+		DisplayName:   u.DisplayName,
+		AvatarURL:     u.AvatarURL,
+		Role:          u.Role,
+		Bio:           u.Bio,
+		EmailVerified: u.EmailVerified || !h.cfg.RequireEmailVerification,
+		HasPassword:   u.PasswordHash != nil,
+		Language:      u.Language,
+		CreatedAt:     u.CreatedAt,
 	}
 }
 
-// ===================== Password reset helpers =====================
+// ===================== Links by email =====================
 
-func pwResetHashKey(rawToken string) string {
-	h := sha256.Sum256([]byte(rawToken))
-	return "pwreset:" + hex.EncodeToString(h[:])
-}
-
-func pwResetUserKey(userID string) string {
-	return "pwreset:user:" + userID
-}
-
-func (h *AuthHandler) createPasswordResetToken(ctx context.Context, userID string) (string, error) {
-	// Invalidate any previous token for this user
-	if oldHash, err := h.rdb.Get(ctx, pwResetUserKey(userID)).Result(); err == nil {
-		h.rdb.Del(ctx, "pwreset:"+oldHash) //nolint:errcheck
+// mayMail spaces the messages of one kind to one person: two minutes at first, a quarter
+// of an hour after the third in a day. Anybody can ask for a new password for any address,
+// and that must not fill somebody's mailbox. Nobody is locked out by it: the link in the
+// last message still works while the next one has to wait.
+func (h *AuthHandler) mayMail(ctx context.Context, kind, userID string) bool {
+	today := "mail:" + kind + ":" + userID + ":today"
+	sent, _ := h.rdb.Get(ctx, today).Int()
+	wait := 2 * time.Minute
+	if sent >= 3 {
+		wait = pwResetTTL
 	}
+	if first, err := h.rdb.SetNX(ctx, "mail:"+kind+":"+userID, 1, wait).Result(); err != nil || !first {
+		return false
+	}
+	pipe := h.rdb.TxPipeline()
+	pipe.SetNX(ctx, today, 0, 24*time.Hour)
+	pipe.Incr(ctx, today)
+	pipe.Exec(ctx) //nolint:errcheck
+	return true
+}
 
+func hashOf(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+func pwResetKey(rawToken string) string { return "pwreset:" + hashOf(rawToken) }
+
+// accountState changes with the password and with the address that a link was sent to.
+func accountState(user *models.User) string { return hashOf(*user.PasswordHash + user.Email) }
+
+// createPasswordResetToken makes a link that works until it runs out or the password or the
+// address changes. Links sent before stay good: people ask twice and then open the first mail.
+func (h *AuthHandler) createPasswordResetToken(ctx context.Context, user *models.User) (string, error) {
 	rawBytes := make([]byte, 32)
 	if _, err := rand.Read(rawBytes); err != nil {
 		return "", err
 	}
 	rawToken := hex.EncodeToString(rawBytes)
-
-	pipe := h.rdb.Pipeline()
-	pipe.Set(ctx, pwResetHashKey(rawToken), userID, pwResetTTL)
-	hashHex := hex.EncodeToString(func() []byte { s := sha256.Sum256([]byte(rawToken)); return s[:] }())
-	pipe.Set(ctx, pwResetUserKey(userID), hashHex, pwResetTTL)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return "", err
-	}
-
-	return rawToken, nil
+	return rawToken, h.rdb.Set(ctx, pwResetKey(rawToken), user.ID+":"+accountState(user), pwResetTTL).Err()
 }
 
-func (h *AuthHandler) consumePasswordResetToken(ctx context.Context, rawToken string) (string, error) {
-	key := pwResetHashKey(rawToken)
-	userID, err := h.rdb.Get(ctx, key).Result()
+// checkPasswordResetToken finds whose password a link may change. The link is spent once the
+// password has changed, and not before: when something fails on the way, it still works.
+func (h *AuthHandler) checkPasswordResetToken(ctx context.Context, rawToken string) (*models.User, error) {
+	value, err := h.rdb.Get(ctx, pwResetKey(rawToken)).Result()
+	if errors.Is(err, redis.Nil) {
+		return nil, sql.ErrNoRows
+	}
 	if err != nil {
-		return "", fmt.Errorf("invalid or expired token")
+		return nil, err
 	}
-
-	// One-time use: delete both keys atomically
-	pipe := h.rdb.Pipeline()
-	pipe.Del(ctx, key)
-	pipe.Del(ctx, pwResetUserKey(userID))
-	pipe.Exec(ctx) //nolint:errcheck
-
-	return userID, nil
-}
-
-func (h *AuthHandler) sendPasswordResetEmail(to, name, rawToken string) {
-	resetURL := fmt.Sprintf("%s/auth/reset-password?token=%s", h.cfg.FrontendURL, url.QueryEscape(rawToken))
-	subject := "Reset your AethaReads password"
-	body := fmt.Sprintf(`Hi %s,
-
-We received a request to reset the password for your AethaReads account.
-
-Click the link below to set a new password (valid for 15 minutes):
-%s
-
-If you did not request a password reset, you can safely ignore this email.
-
-— The AethaReads Team`, name, resetURL)
-
-	if err := h.emailSvc.Send(to, subject, body); err != nil {
-		log.Printf("failed to send password reset email to %s: %v", to, err)
+	userID, state, _ := strings.Cut(value, ":")
+	user, err := h.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
-}
-
-func (h *AuthHandler) sendVerificationEmail(to, name, rawToken string) {
-	verifyURL := fmt.Sprintf("%s/auth/verify-email?token=%s", h.cfg.FrontendURL, url.QueryEscape(rawToken))
-	subject := "Verify your AethaReads email"
-	body := fmt.Sprintf(`Hi %s,
-
-Welcome to AethaReads.
-
-Verify your email address by opening the link below:
-%s
-
-This link is valid for 24 hours.
-
-You can still browse and read without verification, but community actions require a verified email.
-
-— The AethaReads Team`, name, verifyURL)
-
-	if err := h.emailSvc.Send(to, subject, body); err != nil {
-		log.Printf("failed to send verification email to %s: %v", to, err)
+	if user.PasswordHash == nil || accountState(user) != state {
+		return nil, sql.ErrNoRows // the password or the address was changed after this link was sent
 	}
+	return user, nil
 }
 
 func (h *AuthHandler) audit(actorID, action, resourceType, resourceID string, details map[string]any) {

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -57,8 +57,18 @@ func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*models.
 
 func (r *UserRepository) GetByUsername(ctx context.Context, username string) (*models.User, error) {
 	user := &models.User{}
-	err := r.db.GetContext(ctx, user, "SELECT * FROM users WHERE username = $1 AND deleted_at IS NULL", username)
+	err := r.db.GetContext(ctx, user, "SELECT * FROM users WHERE LOWER(username) = LOWER($1) AND deleted_at IS NULL", username)
 	return user, err
+}
+
+// ListForAdmin searches accounts by name or email.
+func (r *UserRepository) ListForAdmin(ctx context.Context, query string, limit int) ([]models.User, error) {
+	users := []models.User{}
+	err := r.db.SelectContext(ctx, &users, `
+		SELECT * FROM users
+		WHERE deleted_at IS NULL AND ($1 = '' OR username ILIKE '%' || $1 || '%' OR display_name ILIKE '%' || $1 || '%' OR email ILIKE '%' || $1 || '%')
+		ORDER BY created_at DESC LIMIT $2`, escapeLike(query), limit)
+	return users, err
 }
 
 func (r *UserRepository) UpdateRole(ctx context.Context, userID, role string) error {
@@ -71,10 +81,33 @@ func (r *UserRepository) UpdatePassword(ctx context.Context, userID, newPassword
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx,
-		"UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2",
+	// Whoever fears for their account chooses a new password. That also stops a change of
+	// the email address that has not been confirmed yet.
+	_, err = r.db.ExecContext(ctx, `
+		WITH stopped AS (
+			DELETE FROM email_verification_tokens t USING users u
+			WHERE u.id = $2 AND t.user_id = u.id AND t.email <> u.email)
+		UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
 		string(hash), userID)
 	return err
+}
+
+// SetEmail gives an account another address, which nobody has confirmed yet.
+func (r *UserRepository) SetEmail(ctx context.Context, userID, email string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE users SET email = $2, email_verified = FALSE, email_verified_at = NULL, updated_at = NOW()
+		WHERE id = $1`, userID, email)
+	return err
+}
+
+// GetNewEmail returns the address that waits to replace the one of the account, or "".
+func (r *UserRepository) GetNewEmail(ctx context.Context, userID string) (string, error) {
+	var email string
+	err := r.db.GetContext(ctx, &email, `
+		SELECT COALESCE((SELECT t.email FROM email_verification_tokens t JOIN users u ON u.id = t.user_id
+			WHERE u.id = $1 AND t.email <> u.email AND t.expires_at > NOW()
+			ORDER BY t.created_at DESC LIMIT 1), '')`, userID)
+	return email, err
 }
 
 func (r *UserRepository) UpdateProfile(ctx context.Context, userID string, req *models.UpdateUserProfileRequest) (*models.User, error) {
@@ -85,11 +118,6 @@ func (r *UserRepository) UpdateProfile(ctx context.Context, userID string, req *
 	if req.DisplayName != nil {
 		sets = append(sets, "display_name = $"+strconv.Itoa(idx))
 		args = append(args, strings.TrimSpace(*req.DisplayName))
-		idx++
-	}
-	if req.AvatarURL != nil {
-		sets = append(sets, "avatar_url = $"+strconv.Itoa(idx))
-		args = append(args, strings.TrimSpace(*req.AvatarURL))
 		idx++
 	}
 	if req.Bio != nil {
@@ -106,8 +134,16 @@ func (r *UserRepository) UpdateProfile(ctx context.Context, userID string, req *
 			return nil, err
 		}
 	}
+	if req.DisplayName != nil {
+		// novels.author is a denormalised byline
+		if _, err := r.db.ExecContext(ctx, `
+			UPDATE novels n SET author = COALESCE(NULLIF(u.display_name, ''), u.username)
+			FROM users u WHERE u.id = $1 AND n.author_id = u.id`, userID); err != nil {
+			return nil, err
+		}
+	}
 
-	if req.BrandColor != nil || req.WebsiteURL != nil || req.SocialLinks != nil {
+	if req.BrandColor != nil || req.WebsiteURL != nil || req.SupportURL != nil || req.SocialLinks != nil {
 		if _, err := r.CreateAuthorProfile(ctx, userID); err != nil {
 			return nil, err
 		}
@@ -124,6 +160,11 @@ func (r *UserRepository) UpdateProfile(ctx context.Context, userID string, req *
 		if req.WebsiteURL != nil {
 			authorSets = append(authorSets, "website_url = $"+strconv.Itoa(authorIdx))
 			authorArgs = append(authorArgs, strings.TrimSpace(*req.WebsiteURL))
+			authorIdx++
+		}
+		if req.SupportURL != nil {
+			authorSets = append(authorSets, "support_url = $"+strconv.Itoa(authorIdx))
+			authorArgs = append(authorArgs, strings.TrimSpace(*req.SupportURL))
 			authorIdx++
 		}
 		if req.SocialLinks != nil {
@@ -143,6 +184,24 @@ func (r *UserRepository) UpdateProfile(ctx context.Context, userID string, req *
 	}
 
 	return r.GetByID(ctx, userID)
+}
+
+// SetLanguage keeps the language somebody prefers. What is empty stays as it was.
+func (r *UserRepository) SetLanguage(ctx context.Context, userID, site, stories string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE users SET language = COALESCE(NULLIF($2, ''), language), story_language = COALESCE(NULLIF($3, ''), story_language)
+		WHERE id = $1`, userID, site, stories)
+	return err
+}
+
+// SetAvatar stores the address of a profile picture and returns the one it replaces.
+func (r *UserRepository) SetAvatar(ctx context.Context, userID, avatarURL string) (string, error) {
+	var previous string
+	err := r.db.GetContext(ctx, &previous, `
+		UPDATE users u SET avatar_url = $2, updated_at = NOW()
+		FROM (SELECT id, avatar_url FROM users WHERE id = $1 FOR UPDATE) old
+		WHERE u.id = old.id RETURNING old.avatar_url`, userID, avatarURL)
+	return previous, err
 }
 
 // ===================== OAuth Accounts =====================
@@ -167,7 +226,22 @@ func (r *UserRepository) FindOrCreateOAuth(ctx context.Context, provider, provid
 		_, err = r.db.ExecContext(ctx,
 			"INSERT INTO oauth_accounts (id, user_id, provider, provider_id, email) VALUES ($1, $2, $3, $4, $5)",
 			oauthID, existing.ID, provider, providerID, email)
-		return existing, err
+		if err != nil {
+			return nil, err
+		}
+		if !existing.EmailVerified {
+			// Nobody proved they own this address before now, so whoever set the
+			// password may not be its owner: drop the password and old sessions.
+			if _, err := r.db.ExecContext(ctx, `
+				UPDATE users SET password_hash = NULL, email_verified = TRUE, email_verified_at = NOW(), updated_at = NOW()
+				WHERE id = $1`, existing.ID); err != nil {
+				return nil, err
+			}
+			if err := r.RevokeAllRefreshTokens(ctx, existing.ID); err != nil {
+				return nil, err
+			}
+		}
+		return r.GetByID(ctx, existing.ID)
 	}
 
 	// New user + OAuth account in transaction
@@ -237,8 +311,17 @@ func (r *UserRepository) ValidateRefreshToken(ctx context.Context, rawToken stri
 		return nil, err
 	}
 
-	// Rotate: revoke the old token
-	_, _ = r.db.ExecContext(ctx, "UPDATE refresh_tokens SET revoked_at = NOW() WHERE id = $1", rt.ID)
+	// The next request should use the new token. The old one stays good for a day: on a
+	// weak connection the answer with the new one gets lost, and two tabs opened together
+	// both send the old one. Without that day such readers would be signed out.
+	if _, err := r.db.ExecContext(ctx,
+		"UPDATE refresh_tokens SET expires_at = LEAST(expires_at, NOW() + INTERVAL '1 day') WHERE id = $1", rt.ID); err != nil {
+		return nil, err
+	}
+	if _, err := r.db.ExecContext(ctx,
+		"DELETE FROM refresh_tokens WHERE user_id = $1 AND expires_at < NOW()", rt.UserID); err != nil {
+		return nil, err
+	}
 
 	return r.GetByID(ctx, rt.UserID)
 }
@@ -250,59 +333,57 @@ func (r *UserRepository) RevokeAllRefreshTokens(ctx context.Context, userID stri
 	return err
 }
 
-func (r *UserRepository) CreateEmailVerificationToken(ctx context.Context, userID string, expiry time.Duration) (string, error) {
+// CreateEmailVerificationToken makes a link that confirms one address: that of the account,
+// or the one that is to take its place. Links to other addresses stop working.
+func (r *UserRepository) CreateEmailVerificationToken(ctx context.Context, userID, email string, expiry time.Duration) (string, error) {
 	rawBytes := make([]byte, 32)
 	if _, err := rand.Read(rawBytes); err != nil {
 		return "", err
 	}
 	rawToken := hex.EncodeToString(rawBytes)
 	hash := sha256.Sum256([]byte(rawToken))
-	tokenHash := hex.EncodeToString(hash[:])
 
-	_, err := r.db.ExecContext(ctx, "DELETE FROM email_verification_tokens WHERE user_id = $1", userID)
-	if err != nil {
+	if err := r.DropEmailLinks(ctx, userID, email); err != nil {
 		return "", err
 	}
-
-	id := uuid.New().String()
-	_, err = r.db.ExecContext(ctx, `
-		INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at)
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO email_verification_tokens (user_id, email, token_hash, expires_at)
 		VALUES ($1, $2, $3, $4)`,
-		id, userID, tokenHash, time.Now().Add(expiry))
-	if err != nil {
-		return "", err
-	}
-
-	return rawToken, nil
+		userID, email, hex.EncodeToString(hash[:]), time.Now().Add(expiry))
+	return rawToken, err
 }
 
-func (r *UserRepository) ConsumeEmailVerificationToken(ctx context.Context, rawToken string) (string, error) {
+// DropEmailLinks forgets the links that went to other addresses than this one.
+func (r *UserRepository) DropEmailLinks(ctx context.Context, userID, except string) error {
+	_, err := r.db.ExecContext(ctx,
+		"DELETE FROM email_verification_tokens WHERE user_id = $1 AND (email <> $2 OR expires_at < NOW())", userID, except)
+	return err
+}
+
+// ConfirmedEmail says whose account a link belonged to, and which address that had before.
+type ConfirmedEmail struct {
+	UserID string `db:"user_id"`
+	Email  string `db:"email"`
+	Before string `db:"old_email"`
+}
+
+// ConfirmEmail makes the address a link was sent to the confirmed address of the account. The
+// link works until it runs out, not only once: people open it on the phone and again on the
+// computer.
+func (r *UserRepository) ConfirmEmail(ctx context.Context, rawToken string) (*ConfirmedEmail, error) {
 	hash := sha256.Sum256([]byte(rawToken))
-	tokenHash := hex.EncodeToString(hash[:])
-
-	tx, err := r.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-
-	var token models.EmailVerificationToken
-	err = tx.GetContext(ctx, &token, `
-		SELECT * FROM email_verification_tokens
-		WHERE token_hash = $1 AND expires_at > NOW()`, tokenHash)
-	if err != nil {
-		return "", err
-	}
-
-	if _, err := tx.ExecContext(ctx, "DELETE FROM email_verification_tokens WHERE id = $1", token.ID); err != nil {
-		return "", err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-
-	return token.UserID, nil
+	confirmed := &ConfirmedEmail{}
+	err := r.db.GetContext(ctx, confirmed, `
+		WITH link AS (
+			SELECT t.user_id, t.email, u.email AS old_email, u.email_verified_at AS since
+			FROM email_verification_tokens t JOIN users u ON u.id = t.user_id
+			WHERE t.token_hash = $1 AND t.expires_at > NOW()
+		)
+		UPDATE users u SET email = link.email, email_verified = TRUE, updated_at = NOW(),
+			email_verified_at = CASE WHEN link.email = link.old_email THEN COALESCE(link.since, NOW()) ELSE NOW() END
+		FROM link WHERE u.id = link.user_id
+		RETURNING link.user_id, link.email, link.old_email`, hex.EncodeToString(hash[:]))
+	return confirmed, err
 }
 
 func (r *UserRepository) MarkEmailVerified(ctx context.Context, userID string) error {
@@ -315,31 +396,112 @@ func (r *UserRepository) MarkEmailVerified(ctx context.Context, userID string) e
 	return err
 }
 
-func (r *UserRepository) SuspendUser(ctx context.Context, userID, reason string) error {
-	_, err := r.db.ExecContext(ctx, `
-		UPDATE users
-		SET suspended_at = NOW(), suspension_reason = $2, updated_at = NOW()
-		WHERE id = $1`, userID, strings.TrimSpace(reason))
-	return err
-}
+// suspendedReason marks what disappeared together with an account. Only that comes back
+// with it: what a moderator took down for another reason stays down.
+const suspendedReason = "The account is suspended"
 
-func (r *UserRepository) UnsuspendUser(ctx context.Context, userID string) error {
-	_, err := r.db.ExecContext(ctx, `
-		UPDATE users
-		SET suspended_at = NULL, suspension_reason = '', updated_at = NOW()
-		WHERE id = $1`, userID)
-	return err
-}
-
-func (r *UserRepository) EnsureCanAuthenticate(user *models.User) error {
-	if user.SuspendedAt != nil {
-		reason := strings.TrimSpace(user.SuspensionReason)
-		if reason == "" {
-			reason = "your account is suspended"
-		}
-		return fmt.Errorf("%s", reason)
+// SetSuspended closes an account or opens it again. The stories, comments and ratings of
+// this person go and come back with it, so that one press cleans up after a spammer. It
+// returns every story whose page changed.
+func (r *UserRepository) SetSuspended(ctx context.Context, userID string, suspended bool, reason string) ([]NovelRef, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	defer tx.Rollback()
+
+	account := "suspended_at = NULL"
+	change := "hidden = FALSE, hidden_reason = '' WHERE hidden AND hidden_reason = $2"
+	if suspended {
+		account = "suspended_at = NOW()"
+		change = "hidden = TRUE, hidden_reason = $2 WHERE NOT hidden"
+	}
+	res, err := tx.ExecContext(ctx,
+		"UPDATE users SET "+account+", suspension_reason = $2, updated_at = NOW() WHERE id = $1", userID, strings.TrimSpace(reason))
+	if err := oneRow(res, err, "account not found"); err != nil {
+		return nil, err
+	}
+	stories := []NovelRef{}
+	if err := tx.SelectContext(ctx, &stories,
+		"UPDATE novels SET "+change+" AND author_id = $1 RETURNING id, slug", userID, suspendedReason); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE comments SET "+change+" AND user_id = $1", userID, suspendedReason); err != nil {
+		return nil, err
+	}
+	rated := []NovelRef{}
+	if err := tx.SelectContext(ctx, &rated, `
+		WITH changed AS (UPDATE reviews SET `+change+` AND user_id = $1 RETURNING novel_id)
+		SELECT n.id, n.slug FROM changed JOIN novels n ON n.id = changed.novel_id`, userID, suspendedReason); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	for _, story := range rated {
+		NewCommunityRepository(r.db).updateNovelRating(ctx, story.ID)
+	}
+	return append(stories, rated...), nil
+}
+
+// Delete removes an account for good. The stories, ratings, lists, follows and places in
+// stories of this person go with it. Two things stay without a name: the empty place of a
+// comment that others answered, and reports (see the foreign keys in migration 7). An
+// admin who misses stories finds a line in the history that says how many went, not whose.
+// It returns every story whose page changed.
+func (r *UserRepository) Delete(ctx context.Context, user *models.User) ([]NovelRef, error) {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	changed := []NovelRef{}
+	if err := tx.SelectContext(ctx, &changed, `
+		SELECT id, slug FROM novels WHERE author_id = $1 OR id IN (
+			SELECT novel_id FROM follows WHERE user_id = $1
+			UNION SELECT novel_id FROM reviews WHERE user_id = $1
+			UNION SELECT r.novel_id FROM review_votes v JOIN reviews r ON r.id = v.review_id WHERE v.user_id = $1
+			UNION SELECT c.novel_id FROM chapter_likes l JOIN chapters c ON c.id = l.chapter_id WHERE l.reader = 'u:' || $1::text
+			UNION SELECT c.novel_id FROM comments m JOIN chapters c ON c.id = m.chapter_id WHERE m.user_id = $1)`, user.ID); err != nil {
+		return nil, err
+	}
+	for _, change := range []string{
+		`INSERT INTO audit_logs (action, resource_type, details) SELECT 'auth.account_deleted', 'user',
+			jsonb_build_object('stories', COUNT(*)) FROM novels WHERE author_id = $1 AND first_published_at IS NOT NULL`,
+		"DELETE FROM novels WHERE author_id = $1",
+		`WITH gone AS (DELETE FROM chapter_likes WHERE reader = 'u:' || $1::text RETURNING chapter_id)
+		UPDATE chapters SET like_count = like_count - 1 WHERE id IN (SELECT chapter_id FROM gone)`,
+		`WITH gone AS (DELETE FROM review_votes WHERE user_id = $1 RETURNING review_id, helpful)
+		UPDATE reviews SET helpful_count = helpful_count - 1 WHERE id IN (SELECT review_id FROM gone WHERE helpful)`,
+		"UPDATE comments SET body = '', hidden_reason = '', deleted_at = COALESCE(deleted_at, NOW()) WHERE user_id = $1",
+		`DELETE FROM audit_logs WHERE action LIKE 'auth.%' AND (actor_id = $1 OR resource_id = $1 OR details->>'email' IN (
+			SELECT email FROM users WHERE id = $1
+			UNION SELECT details->>'before' FROM audit_logs WHERE resource_id = $1 AND action = 'auth.email_changed'))`,
+	} {
+		if _, err := tx.ExecContext(ctx, change, user.ID); err != nil {
+			return nil, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, "DELETE FROM users WHERE id = $1", user.ID)
+	if err := oneRow(res, err, "account not found"); err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(changed))
+	for i, story := range changed {
+		ids[i] = story.ID
+	}
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE novels n SET follower_count = (SELECT COUNT(*) FROM follows WHERE novel_id = n.id) WHERE id = ANY($1)", pq.Array(ids)); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		NewCommunityRepository(r.db).updateNovelRating(ctx, id)
+	}
+	return changed, nil
 }
 
 // ===================== Password Verification =====================
@@ -353,9 +515,21 @@ func (r *UserRepository) CheckPassword(user *models.User, password string) bool 
 
 // ===================== Author Profile =====================
 
+// writerFollowers counts who follows the writer $1 or one of the stories. Somebody who
+// follows three stories is still one person.
+const writerFollowers = `(SELECT COUNT(*) FROM (
+	SELECT user_id FROM author_follows WHERE author_id = $1
+	UNION
+	SELECT f.user_id FROM follows f JOIN novels n ON n.id = f.novel_id WHERE n.author_id = $1 AND n.hidden = FALSE
+) readers)`
+
 func (r *UserRepository) GetAuthorProfile(ctx context.Context, userID string) (*models.AuthorProfile, error) {
 	profile := &models.AuthorProfile{}
-	err := r.db.GetContext(ctx, profile, "SELECT * FROM author_profiles WHERE user_id = $1", userID)
+	err := r.db.GetContext(ctx, profile, `
+		SELECT ap.user_id, ap.brand_color, ap.website_url, ap.support_url, ap.social_links, ap.created_at, ap.updated_at,
+			COALESCE((SELECT SUM(views) FROM novels WHERE author_id = $1 AND hidden = FALSE), 0) AS total_views,
+			`+writerFollowers+` AS total_followers
+		FROM author_profiles ap WHERE ap.user_id = $1`, userID)
 	return profile, err
 }
 

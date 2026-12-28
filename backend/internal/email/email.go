@@ -1,11 +1,18 @@
 package email
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/tls"
 	"fmt"
 	"log"
+	"mime"
+	"mime/quotedprintable"
+	"net"
+	"net/mail"
 	"net/smtp"
 	"strings"
+	"time"
 )
 
 // Service sends transactional emails via SMTP.
@@ -37,51 +44,92 @@ func (s *Service) Send(to, subject, body string) error {
 		return nil
 	}
 
-	msg := "From: " + s.from + "\r\n" +
-		"To: " + to + "\r\n" +
-		"Subject: " + subject + "\r\n" +
-		"Content-Type: text/plain; charset=UTF-8\r\n" +
-		"\r\n" + body
-
-	addr := s.host + ":" + s.port
-
-	if s.useTLS {
-		return s.sendTLS(addr, to, msg)
+	from, err := mail.ParseAddress(s.from)
+	if err != nil {
+		return fmt.Errorf("SMTP_FROM is not a valid address: %w", err)
 	}
 
-	auth := smtp.PlainAuth("", s.username, s.password, s.host)
-	return smtp.SendMail(addr, auth, s.from, []string{to}, []byte(msg))
+	return s.deliver(from.Address, to, message(from, to, subject, body))
 }
 
-func (s *Service) sendTLS(addr, to, msg string) error {
-	tlsCfg := &tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12}
-	conn, err := tls.Dial("tcp", addr, tlsCfg)
+// message writes the mail as mail servers want it. Sinhala and Tamil letters take three
+// bytes each, so the text is encoded: lines stay short and survive every mail server.
+func message(from *mail.Address, to, subject, body string) []byte {
+	var msg bytes.Buffer
+	_, domain, _ := strings.Cut(from.Address, "@")
+	for _, header := range [][2]string{
+		{"From", from.String()},
+		{"To", to},
+		{"Subject", strings.ReplaceAll(mime.BEncoding.Encode("utf-8", subject), "?= =?", "?=\r\n =?")},
+		{"Date", time.Now().Format(time.RFC1123Z)},
+		{"Message-ID", "<" + rand.Text() + "@" + domain + ">"},
+		{"MIME-Version", "1.0"},
+		{"Content-Type", "text/plain; charset=UTF-8"},
+		{"Content-Transfer-Encoding", "quoted-printable"},
+	} {
+		msg.WriteString(header[0] + ": " + header[1] + "\r\n")
+	}
+	msg.WriteString("\r\n")
+	encoder := quotedprintable.NewWriter(&msg)
+	encoder.Write([]byte(body)) //nolint:errcheck // a buffer takes everything
+	encoder.Close()             //nolint:errcheck
+	return msg.Bytes()
+}
+
+// deliver hands the message to the mail server, encrypted from the start (port 465) or
+// from the moment the server offers it (port 587). A server that does not answer must not
+// keep it waiting: many hosting companies block the mail ports without a word.
+func (s *Service) deliver(from, to string, msg []byte) error {
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	encryption := &tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12}
+	address := net.JoinHostPort(s.host, s.port)
+
+	var conn net.Conn
+	var err error
+	if s.useTLS {
+		conn, err = tls.DialWithDialer(dialer, "tcp", address, encryption)
+	} else {
+		conn, err = dialer.Dial("tcp", address)
+	}
 	if err != nil {
-		return fmt.Errorf("email tls dial: %w", err)
+		return fmt.Errorf("the mail server cannot be reached: %w", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		return err
 	}
 
 	client, err := smtp.NewClient(conn, s.host)
 	if err != nil {
-		return fmt.Errorf("email smtp client: %w", err)
+		return fmt.Errorf("the mail server does not answer: %w", err)
 	}
-	defer client.Quit() //nolint:errcheck
-
-	auth := smtp.PlainAuth("", s.username, s.password, s.host)
-	if err = client.Auth(auth); err != nil {
-		return fmt.Errorf("email smtp auth: %w", err)
+	if offered, _ := client.Extension("STARTTLS"); offered && !s.useTLS {
+		if err := client.StartTLS(encryption); err != nil {
+			return fmt.Errorf("the connection to the mail server cannot be encrypted: %w", err)
+		}
 	}
-	if err = client.Mail(s.from); err != nil {
-		return err
+	if s.username != "" {
+		// Go refuses to send the password over a connection that is not encrypted.
+		if err := client.Auth(smtp.PlainAuth("", s.username, s.password, s.host)); err != nil {
+			return fmt.Errorf("the mail server refused the sign-in: %w", err)
+		}
 	}
-	if err = client.Rcpt(to); err != nil {
-		return err
+	if err := client.Mail(from); err != nil {
+		return fmt.Errorf("the mail server refused the sender: %w", err)
 	}
-	w, err := client.Data()
+	if err := client.Rcpt(to); err != nil {
+		return fmt.Errorf("the mail server refused the recipient: %w", err)
+	}
+	body, err := client.Data()
 	if err != nil {
 		return err
 	}
-	if _, err = strings.NewReader(msg).WriteTo(w); err != nil {
+	if _, err := body.Write(msg); err != nil {
 		return err
 	}
-	return w.Close()
+	if err := body.Close(); err != nil {
+		return fmt.Errorf("the mail server refused the message: %w", err)
+	}
+	_ = client.Quit() // the message has been accepted
+	return nil
 }

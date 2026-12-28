@@ -40,9 +40,23 @@ func (r *ReportRepository) ListReports(ctx context.Context, status string, limit
 	}
 
 	query := `
-		SELECT r.*, u.username AS reporter_username, u.display_name AS reporter_display_name
+		SELECT r.*, COALESCE(u.username, '') AS reporter_username, COALESCE(u.display_name, '') AS reporter_display_name,
+			COALESCE(CASE r.target_type
+				WHEN 'novel'   THEN (SELECT title FROM novels WHERE id = r.target_id)
+				WHEN 'chapter' THEN (SELECT n.title || ' #' || c.chapter_number FROM chapters c JOIN novels n ON n.id = c.novel_id WHERE c.id = r.target_id)
+				WHEN 'comment' THEN (SELECT LEFT(body, 300) FROM comments WHERE id = r.target_id)
+				WHEN 'review'  THEN (SELECT LEFT(title || ' ' || body, 300) FROM reviews WHERE id = r.target_id)
+				WHEN 'user'    THEN (SELECT '@' || username FROM users WHERE id = r.target_id)
+			END, '') AS target_preview,
+			COALESCE(CASE r.target_type
+				WHEN 'novel'   THEN (SELECT '/novel/' || slug FROM novels WHERE id = r.target_id)
+				WHEN 'chapter' THEN (SELECT '/novel/' || n.slug || '/' || c.chapter_number FROM chapters c JOIN novels n ON n.id = c.novel_id WHERE c.id = r.target_id)
+				WHEN 'comment' THEN (SELECT '/novel/' || n.slug || '/' || c.chapter_number FROM comments co JOIN chapters c ON c.id = co.chapter_id JOIN novels n ON n.id = c.novel_id WHERE co.id = r.target_id)
+				WHEN 'review'  THEN (SELECT '/novel/' || n.slug FROM reviews rv JOIN novels n ON n.id = rv.novel_id WHERE rv.id = r.target_id)
+				WHEN 'user'    THEN (SELECT '/user/' || username FROM users WHERE id = r.target_id)
+			END, '') AS target_link
 		FROM reports r
-		JOIN users u ON r.reporter_id = u.id`
+		LEFT JOIN users u ON r.reporter_id = u.id`
 	args := []any{}
 	if status != "" && status != "all" {
 		query += " WHERE r.status = $1"
@@ -56,7 +70,7 @@ func (r *ReportRepository) ListReports(ctx context.Context, status string, limit
 	}()
 	args = append(args, limit)
 
-	var reports []models.ReportWithReporter
+	reports := []models.ReportWithReporter{}
 	err := r.db.SelectContext(ctx, &reports, query, args...)
 	return reports, err
 }
@@ -64,9 +78,9 @@ func (r *ReportRepository) ListReports(ctx context.Context, status string, limit
 func (r *ReportRepository) UpdateReportStatus(ctx context.Context, reportID, status, reviewedBy string) error {
 	_, err := r.db.ExecContext(ctx, `
 		UPDATE reports
-		SET status = $2,
+		SET status = $2::text,
 			reviewed_by = $3,
-			resolved_at = CASE WHEN $2 IN ('resolved', 'dismissed') THEN NOW() ELSE resolved_at END
+			resolved_at = CASE WHEN $2::text IN ('resolved', 'dismissed') THEN NOW() ELSE resolved_at END
 		WHERE id = $1`, reportID, status, reviewedBy)
 	return err
 }

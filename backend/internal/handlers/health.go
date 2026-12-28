@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -17,24 +18,19 @@ func NewHealthHandler(db *sqlx.DB, rdb *redis.Client) *HealthHandler {
 	return &HealthHandler{db: db, rdb: rdb}
 }
 
+// Check is called every few seconds by Docker, for as long as the site runs. It
+// uses Ping, which always gives its connection back: a query whose result is not
+// read keeps one, and after 50 checks the whole site would stand still.
 func (h *HealthHandler) Check(c *fiber.Ctx) error {
-	postgresOK := true
-	redisOK := true
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	postgresOK := h.db != nil && h.db.PingContext(ctx) == nil
+	redisOK := h.rdb != nil && h.rdb.Ping(ctx).Err() == nil
 
-	if h.db == nil || h.db.QueryRowxContext(c.Context(), "SELECT 1").Err() != nil {
-		postgresOK = false
-	}
-	if h.rdb == nil || h.rdb.Ping(c.Context()).Err() != nil {
-		redisOK = false
-	}
-
-	status := "ok"
-	code := fiber.StatusOK
+	status, code := "ok", fiber.StatusOK
 	if !postgresOK || !redisOK {
-		status = "degraded"
-		code = fiber.StatusServiceUnavailable
+		status, code = "degraded", fiber.StatusServiceUnavailable
 	}
-
 	return c.Status(code).JSON(fiber.Map{
 		"status":    status,
 		"service":   "aetha-backend",

@@ -1,6 +1,9 @@
 package middleware
 
 import (
+	"database/sql"
+	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -98,6 +101,18 @@ func OptionalAuth(secret string) fiber.Handler {
 	}
 }
 
+// RenewSession follows OptionalAuth. It answers 401 to people whose access token has
+// run out but who are still signed in, because the site then renews it and asks again.
+// Otherwise somebody reading a long chapter would silently turn into a guest.
+func RenewSession() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		if GetUserID(c) == "" && c.Cookies("refresh_token") != "" {
+			return c.Status(401).JSON(models.ErrorResponse{Error: "Session expired"})
+		}
+		return c.Next()
+	}
+}
+
 // RequireRole restricts access to users with a specific role.
 func RequireRole(roles ...string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
@@ -124,20 +139,22 @@ func RequireActiveUser(userRepo *repository.UserRepository) fiber.Handler {
 
 		user, err := userRepo.GetByID(c.Context(), userID)
 		if err != nil {
-			return c.Status(401).JSON(models.ErrorResponse{Error: "User not found"})
+			return AccountError(c, err)
 		}
 		if user.SuspendedAt != nil {
-			message := strings.TrimSpace(user.SuspensionReason)
-			if message == "" {
-				message = "Your account is suspended"
-			}
-			return c.Status(403).JSON(models.ErrorResponse{Error: message})
+			return SuspendedError(c, user)
 		}
+		// The database decides the role: a token issued before a change must not
+		// keep (or lack) the old permissions until it expires.
+		c.Locals("userRole", user.Role)
 		return c.Next()
 	}
 }
 
-func RequireVerifiedEmail(userRepo *repository.UserRepository) fiber.Handler {
+func RequireVerifiedEmail(userRepo *repository.UserRepository, required bool) fiber.Handler {
+	if !required {
+		return func(c *fiber.Ctx) error { return c.Next() }
+	}
 	return func(c *fiber.Ctx) error {
 		userID := GetUserID(c)
 		if userID == "" {
@@ -146,13 +163,30 @@ func RequireVerifiedEmail(userRepo *repository.UserRepository) fiber.Handler {
 
 		user, err := userRepo.GetByID(c.Context(), userID)
 		if err != nil {
-			return c.Status(401).JSON(models.ErrorResponse{Error: "User not found"})
+			return AccountError(c, err)
 		}
 		if user.EmailVerified {
 			return c.Next()
 		}
-		return c.Status(403).JSON(models.ErrorResponse{Error: "Please verify your email before using community features"})
+		return c.Status(403).JSON(models.ErrorResponse{Error: "Please confirm your email address first", Code: "confirm_email"})
 	}
+}
+
+// SuspendedError tells a suspended person why: the error is the reason a moderator chose,
+// and the site puts it into words.
+func SuspendedError(c *fiber.Ctx, user *models.User) error {
+	return c.Status(403).JSON(models.ErrorResponse{Error: user.SuspensionReason, Code: "suspended"})
+}
+
+// AccountError answers when an account or a session could not be read. On 401 the site
+// forgets who is signed in, so that answer is only for an account that does not exist: a
+// database that restarts must not sign everybody out.
+func AccountError(c *fiber.Ctx, err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return c.Status(401).JSON(models.ErrorResponse{Error: "Please sign in again"})
+	}
+	log.Printf("reading an account failed: %v", err)
+	return c.Status(503).JSON(models.ErrorResponse{Error: "The site is busy. Please try again in a minute."})
 }
 
 // GetUserID extracts the authenticated user ID from locals.

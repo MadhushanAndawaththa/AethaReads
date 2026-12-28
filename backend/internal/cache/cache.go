@@ -88,13 +88,12 @@ func (c *CacheService) SetNovel(ctx context.Context, slug string, resp *models.N
 
 // --- Catalog cache ---
 
-func catalogKey(page, perPage int, sortBy, status, genre, language string) string {
-	return fmt.Sprintf("catalog:%d:%d:%s:%s:%s:%s", page, perPage, sortBy, status, genre, language)
+func catalogKey(f models.NovelFilter) string {
+	return fmt.Sprintf("catalog:%+v", f)
 }
 
-func (c *CacheService) GetCatalog(ctx context.Context, page, perPage int, sortBy, status, genre, language string) (*models.PaginatedResponse, error) {
-	key := catalogKey(page, perPage, sortBy, status, genre, language)
-	data, err := c.rdb.Get(ctx, key).Bytes()
+func (c *CacheService) GetCatalog(ctx context.Context, f models.NovelFilter) (*models.PaginatedResponse, error) {
+	data, err := c.rdb.Get(ctx, catalogKey(f)).Bytes()
 	if err != nil {
 		return nil, err
 	}
@@ -106,13 +105,12 @@ func (c *CacheService) GetCatalog(ctx context.Context, page, perPage int, sortBy
 	return &resp, nil
 }
 
-func (c *CacheService) SetCatalog(ctx context.Context, page, perPage int, sortBy, status, genre, language string, resp *models.PaginatedResponse) error {
-	key := catalogKey(page, perPage, sortBy, status, genre, language)
+func (c *CacheService) SetCatalog(ctx context.Context, f models.NovelFilter, resp *models.PaginatedResponse) error {
 	data, err := json.Marshal(resp)
 	if err != nil {
 		return err
 	}
-	return c.rdb.Set(ctx, key, data, c.catalogTTL).Err()
+	return c.rdb.Set(ctx, catalogKey(f), data, c.catalogTTL).Err()
 }
 
 // --- Prewarming ---
@@ -132,10 +130,34 @@ func (c *CacheService) InvalidateNovel(ctx context.Context, slug string) {
 	c.rdb.Del(ctx, novelKey(slug))
 }
 
+// InvalidateChapters drops every cached chapter of a novel, so an edited,
+// unpublished or deleted chapter stops being served immediately.
+func (c *CacheService) InvalidateChapters(ctx context.Context, novelID string) {
+	c.deleteByPattern(ctx, fmt.Sprintf("chapter:%s:*", novelID))
+}
+
 func (c *CacheService) InvalidateCatalog(ctx context.Context) {
-	// Delete all catalog keys
-	iter := c.rdb.Scan(ctx, 0, "catalog:*", 100).Iterator()
+	c.deleteByPattern(ctx, "catalog:*")
+}
+
+func (c *CacheService) deleteByPattern(ctx context.Context, pattern string) {
+	iter := c.rdb.Scan(ctx, 0, pattern, 200).Iterator()
 	for iter.Next(ctx) {
 		c.rdb.Del(ctx, iter.Val())
 	}
+	if err := iter.Err(); err != nil {
+		log.Printf("cache invalidation error for %s: %v", pattern, err)
+	}
+}
+
+// AmongFirst reports whether this is one of the first max calls for a key. The window
+// starts with the first call. It fails closed: without Redis the answer is no.
+func (c *CacheService) AmongFirst(ctx context.Context, key string, max int64, window time.Duration) bool {
+	var calls *redis.IntCmd
+	_, err := c.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.SetNX(ctx, key, 0, window)
+		calls = p.Incr(ctx, key)
+		return nil
+	})
+	return err == nil && calls.Val() <= max
 }

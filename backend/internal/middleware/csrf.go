@@ -12,7 +12,9 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-const csrfTokenValidity = 24 * time.Hour
+// As long as a sign-in lasts. People leave tabs open for weeks, and a token that ran
+// out would refuse their next comment and silently stop saving their place.
+const csrfTokenValidity = 60 * 24 * time.Hour
 
 // GenerateCSRFToken creates a stateless HMAC-signed token bound to the given user ID.
 // Format: base64url(userID + ":" + unixTimestamp + ":" + hmac_hex)

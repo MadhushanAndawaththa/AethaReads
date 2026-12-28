@@ -1,0 +1,17 @@
+DROP TABLE IF EXISTS challenge_entries;
+DROP TABLE IF EXISTS challenges;
+DROP TABLE IF EXISTS reading_days;
+DROP TABLE IF EXISTS novel_daily_views;
+DROP INDEX IF EXISTS idx_users_username_lower;
+DROP INDEX IF EXISTS idx_novels_featured;
+DROP INDEX IF EXISTS idx_novels_tags;
+DROP INDEX IF EXISTS idx_novels_last_chapter;
+ALTER TABLE genres DROP COLUMN IF EXISTS name_ta;
+ALTER TABLE genres DROP COLUMN IF EXISTS name_si;
+ALTER TABLE chapters DROP COLUMN IF EXISTS notified_at;
+ALTER TABLE novels DROP COLUMN IF EXISTS tags;
+ALTER TABLE novels DROP COLUMN IF EXISTS last_chapter_at;
+ALTER TABLE novels DROP COLUMN IF EXISTS word_count;
+ALTER TABLE novels DROP COLUMN IF EXISTS featured;
+ALTER TABLE novels DROP COLUMN IF EXISTS hidden_reason;
+ALTER TABLE novels DROP COLUMN IF EXISTS hidden;

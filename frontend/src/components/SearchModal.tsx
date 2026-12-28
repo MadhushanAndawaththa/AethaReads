@@ -19,6 +19,7 @@ export function SearchModal({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [found, setFound] = useState<{ novels: Novel[]; writers: WriterFound[]; none: string } | null>(null);
   const ref = useRef<HTMLDialogElement>(null);
+  const results = useRef<HTMLDivElement>(null);
   const wanted = query.trim();
   const long = [...wanted].length >= MIN_LETTERS;
 
@@ -43,6 +44,16 @@ export function SearchModal({ onClose }: { onClose: () => void }) {
     };
   }, [wanted, long, t]);
 
+  // The results are there already. "Search" on the keyboard of a phone puts it away, so that
+  // they can be seen, and a second press opens the first one.
+  const onKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    const first = results.current?.querySelector('a');
+    if (first) first.focus();
+    else event.currentTarget.blur();
+  };
+
   return (
     <dialog
       ref={ref} aria-label={t('search')} onClose={() => { if (!ref.current?.open) onClose(); }}
@@ -51,10 +62,10 @@ export function SearchModal({ onClose }: { onClose: () => void }) {
     >
       <div className="flex items-center gap-3 border-b border-[var(--border-color)] px-4 py-2">
         <Icon name="search" className="h-5 w-5 text-[var(--text-muted)]" />
-        <input autoFocus type="text" inputMode="search" enterKeyHint="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('searchPlaceholder')} aria-label={t('search')} maxLength={100} className="min-w-0 flex-1 bg-transparent py-2 outline-none placeholder:text-[var(--text-muted)]" />
+        <input autoFocus type="text" inputMode="search" enterKeyHint="search" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={onKey} placeholder={t('searchPlaceholder')} aria-label={t('search')} maxLength={100} className="min-w-0 flex-1 bg-transparent py-2 outline-none placeholder:text-[var(--text-muted)]" />
         <button onClick={onClose} aria-label={t('close')} className="touch-compact -mr-2 p-2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"><Icon name="close" /></button>
       </div>
-      <div className="max-h-[60dvh] overflow-y-auto overscroll-contain p-2" aria-live="polite">
+      <div ref={results} className="max-h-[60dvh] overflow-y-auto overscroll-contain p-2" aria-live="polite">
         {!found && <p className="px-4 py-8 text-center text-sm text-[var(--text-muted)]">{long ? '…' : t('searchHint')}</p>}
         {found && !found.novels.length && !found.writers.length && <p className="px-4 py-8 text-center text-[var(--text-muted)]">{found.none}</p>}
         {found?.writers.map((writer) => (

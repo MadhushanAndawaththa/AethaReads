@@ -44,7 +44,8 @@ export function useReadingPosition(text: RefObject<HTMLElement | null>, data: Ch
       clearTimeout(waiting);
       waiting = setTimeout(save, SAVE_AFTER_MS);
     };
-    const onHide = () => { if (document.visibilityState === 'hidden') save(); };
+    // Somebody may leave in the same moment as they scroll, before the browser has said so.
+    const onHide = () => { if (document.visibilityState === 'hidden') { look(); save(); } };
 
     // Go back to the saved line first; saving earlier would overwrite it with the top.
     const resume = async () => {

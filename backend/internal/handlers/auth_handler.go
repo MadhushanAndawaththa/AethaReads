@@ -441,7 +441,8 @@ func (h *AuthHandler) ForgotPassword(c *fiber.Ctx) error {
 	if err != nil && !repository.IsNotFound(err) {
 		return middleware.AccountError(c, err)
 	}
-	if err == nil && user.PasswordHash != nil && h.mayMail(c.Context(), "reset", user.ID) {
+	// Who joined with Google may have forgotten just that, and gets a password on top of it.
+	if err == nil && h.mayMail(c.Context(), "reset", user.ID) {
 		token, err := h.createPasswordResetToken(c.Context(), user)
 		if err == nil {
 			go h.sendPasswordResetEmail(user.Email, readerLanguage(c, user.Language), token)
@@ -488,7 +489,7 @@ func (h *AuthHandler) ResetPassword(c *fiber.Ctx) error {
 	middleware.ClearLoginAttempts(c.Context(), h.rdb, user.Email, c.IP())
 	h.audit(user.ID, "auth.password_reset_completed", "user", user.ID, nil)
 
-	return c.JSON(fiber.Map{"message": "Password updated successfully. Please log in with your new password."})
+	return c.JSON(fiber.Map{"message": "Password updated successfully. Please log in with your new password.", "email": user.Email})
 }
 
 // POST /api/auth/verify-email
@@ -784,7 +785,13 @@ func hashOf(text string) string {
 func pwResetKey(rawToken string) string { return "pwreset:" + hashOf(rawToken) }
 
 // accountState changes with the password and with the address that a link was sent to.
-func accountState(user *models.User) string { return hashOf(*user.PasswordHash + user.Email) }
+func accountState(user *models.User) string {
+	password := ""
+	if user.PasswordHash != nil {
+		password = *user.PasswordHash
+	}
+	return hashOf(password + user.Email)
+}
 
 // createPasswordResetToken makes a link that works until it runs out or the password or the
 // address changes. Links sent before stay good: people ask twice and then open the first mail.
@@ -812,7 +819,7 @@ func (h *AuthHandler) checkPasswordResetToken(ctx context.Context, rawToken stri
 	if err != nil {
 		return nil, err
 	}
-	if user.PasswordHash == nil || accountState(user) != state {
+	if accountState(user) != state {
 		return nil, sql.ErrNoRows // the password or the address was changed after this link was sent
 	}
 	return user, nil

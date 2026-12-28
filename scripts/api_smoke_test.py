@@ -147,6 +147,29 @@ check("and joins under the chosen one, once", [(s, r["user"]["username"], r["use
 check("others cannot join in their place", anon.call("POST", "/api/auth/google/new", {"name": "Thief"})[0] == 404)
 check("the next person at the same computer cannot use it either", 0 < int(redis("TTL", ticket)) <= 60, redis("TTL", ticket))
 
+
+def mailed(address):
+    """The key in the last link sent to an address. Without a mail server, mails go into the log."""
+    for _ in range(25):
+        log = subprocess.run(["docker", "compose", "logs", "--no-log-prefix", "--tail", "200", "backend"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8").stdout
+        keys = re.findall(rf"To={re.escape(address)} .*?token=([0-9a-f]+)", log, re.S)
+        if keys:
+            return keys[-1]
+        time.sleep(0.2)
+    return ""
+
+
+# People forget that they joined with Google, and ask for a password they never had.
+address = f"google_{RUN}@example.test"
+answers = [anon.call("POST", "/api/auth/forgot-password", {"email": who}) for who in (address, f"nobody_{RUN}@example.test")]
+check("asking for a new password does not tell who has an account", answers[0] == answers[1] and answers[0][0] == 200, answers)
+key = mailed(address)
+reset = [anon.call("POST", "/api/auth/reset-password", {"token": key, "password": word}) for word in ("short", "a new password", "another password")]
+check("the link sets one, also for who joined with Google, and only once", [s for s, _ in reset] == [400, 200, 400] and reset[1][1]["email"] == address and reset[2][1]["code"] == "link_expired", reset)
+check("which ends all sessions", google.call("POST", "/api/auth/refresh")[0] == 401)
+s, r = google.login(address, "a new password")
+check("and lets them in", s == 200 and r["user"]["username"] == f"pen_{RUN}" and r["user"]["has_password"], (s, r))
+
 # --- writing --------------------------------------------------------------
 s, r = writer.call("GET", "/api/author/novels")
 check("everybody may write", s == 200 and r["data"] == [], (s, r))

@@ -97,6 +97,8 @@ It is worth setting up: people need no password and no email to confirm their ad
 
 In the Google Cloud console create an OAuth client of type *Web application* with the redirect address `https://your-domain/api/auth/google/callback`. Put its ID and secret in `.env` and run `up -d` again. The button appears by itself.
 
+Whoever joined with Google can get a password on top of it with “Forgot password?”. So nobody loses their account if you take the button away again.
+
 ## Good to know
 
 - Without `SMTP_HOST`, password reset links are written to the backend log instead of being sent, and email addresses are not checked.

@@ -22,3 +22,6 @@ docker-compose.override.yml
 
 # Redis dump
 dump.rdb
+
+# Production backups
+/backups/

@@ -1,47 +1,43 @@
+# Local development stack with demo stories. For a public server use
+# docker-compose.prod.yml (see DEPLOY.md).
+name: aetha
+
 services:
-  # PostgreSQL Database
   postgres:
     image: postgres:16-alpine
-    container_name: aetha-postgres
     environment:
       POSTGRES_USER: aetha
       POSTGRES_PASSWORD: aetha_secret
       POSTGRES_DB: aetha_db
-      POSTGRES_HOST_AUTH_METHOD: md5
-      POSTGRES_INITDB_ARGS: "--auth-host=md5"
     ports:
-      - "5433:5432"
+      - "127.0.0.1:${DEV_DB_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aetha -d aetha_db"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
+    restart: unless-stopped
 
-  # Redis Cache
   redis:
     image: redis:7-alpine
-    container_name: aetha-redis
     ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
+      - "127.0.0.1:${DEV_REDIS_PORT:-6390}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
+    restart: unless-stopped
 
-  # Go Backend API
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: aetha-backend
+    build: ./backend
     ports:
-      - "8080:8080"
+      - "127.0.0.1:${DEV_API_PORT:-8080}:8080"
     environment:
+      APP_ENV: development
+      SEED_DEMO: "true"
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: aetha
@@ -49,10 +45,10 @@ services:
       DB_NAME: aetha_db
       DB_SSLMODE: disable
       REDIS_ADDR: redis:6379
-      REDIS_PASSWORD: ""
-      REDIS_DB: 0
-      PORT: 8080
-      ALLOWED_ORIGINS: "http://localhost:3001,http://localhost:3000"
+      FRONTEND_URL: "http://localhost:${DEV_WEB_PORT:-3001}"
+      ALLOWED_ORIGINS: "http://localhost:${DEV_WEB_PORT:-3001}"
+    volumes:
+      - uploads:/data/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,24 +56,18 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Next.js Frontend
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-      args:
-        NEXT_PUBLIC_API_URL: http://backend:8080
-    container_name: aetha-frontend
+    build: ./frontend
     ports:
-      - "3001:3000"
+      - "127.0.0.1:${DEV_WEB_PORT:-3001}:3000"
     environment:
-      NEXT_PUBLIC_API_URL: http://backend:8080
-      NEXT_PUBLIC_SITE_NAME: Aetha
-      NEXT_PUBLIC_SITE_URL: http://localhost:3001
+      API_INTERNAL_URL: http://backend:8080
+      SITE_URL: "http://localhost:${DEV_WEB_PORT:-3001}"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
   postgres_data:
-  redis_data:
+  uploads:

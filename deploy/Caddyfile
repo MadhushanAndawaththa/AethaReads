@@ -1,0 +1,14 @@
+# Caddy gets and renews the HTTPS certificate for DOMAIN by itself. It also sets
+# X-Forwarded-For to the real visitor address, which the backend's rate limits use.
+{$DOMAIN} {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+
+	request_body {
+		max_size 6MB
+	}
+
+	@backend path /api/* /uploads/*
+	reverse_proxy @backend backend:8080
+	reverse_proxy frontend:3000
+}

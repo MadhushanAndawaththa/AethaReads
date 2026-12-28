@@ -69,6 +69,20 @@ Sinhala, English, Tamil: in every menu, in lists that mix languages, and in what
 | **A reason with every take-down,** and a way to object | Their story is gone and nobody says why | Wattpad writers report [stories and accounts removed without a word](https://www.complaintsboard.com/wattpad-read-write-stories-deleting-my-account-with-no-information-or-recourse-c2008301), and a small petition asks for [notice, reasons and answers](https://www.change.org/p/urge-wattpad-to-reinstate-unfairly-removed-accounts-and-reform-automated-moderation) | not counted, see Admin → History |
 | **Link for tips** to PayPal, Ko-fi, PayHere and similar | Readers want to say thank you with money | A Daily FT column names [payments](https://www.ft.lk/columns/Sri-Lanka-has-creators--the-platforms-are-years-behind/4-797349) as what Sri Lankan creators lack. PayPal accounts here can [receive money since May 2026](https://www.ft.lk/front-page/PayPal-set-for-Sri-Lanka-launch-on-15-May/44-791642). The site itself never touches money | not counted |
 
+## How things are done
+
+In December 2026 we went through everything people do here, step by step in a window the size of a phone, and asked each time whether there was a better way. These are the answers that changed the site.
+
+| Way | Who it helps, and when | Evidence | Row in Usage |
+|---|---|---|---|
+| **An account only when a button needs one,** and then the site does what was pressed. A comment written before joining is not lost | Read a whole story as a guest and presses Follow. Before, they had to find the button again after signing up | Letting people use a site first is a [known pattern](https://ui-patterns.com/patterns/LazyRegistration). Finishing the press for them is *our judgement;* we found no study of it | Press a button first, then join or sign in |
+| **A name instead of a username,** in any script. The site makes the address of the profile from it: නිමල් පෙරේරා gets `/user/nimal_perera` | Has a name in Sinhala and had to invent a second one in English letters | On Royal Road the username [is the name everybody sees, and may have spaces](https://www.royalroad.com/support/knowledgebase/94) | New accounts |
+| **A password that can be looked at** | Types it on a phone and cannot see which letter is wrong | Baymard, which tests online shops with users, [recommends it](https://baymard.com/guidelines/665-show-password-feature) | not counted |
+| **No stop to confirm the email address.** Reading, following and writing drafts go on. What needs the link asks for it, and is done once the link was opened | Signs up on the bus, in the middle of a story | Wattpad asks for a confirmed address [before it publishes a story](https://creators.wattpad.com/creators-101/getting-started-on-wattpad/how-to-publish-your-first-story). That comments and ratings need one too is *our judgement:* it makes voting with ten accounts harder | not counted |
+| **Every account can write.** There is no studio to open first | Wants to put one poem online tonight | *Our judgement:* the extra step told nobody anything | New novels, New short stories, New poems |
+| **After publishing, the page as readers see it,** with a button to send the link | "Is it out? What do I do now?" | Pratilipi advises its writers to [share their stories on WhatsApp and Facebook](https://english.pratilipi.com/blog/how-to-grow-on-pratilipi-a9z150d2bs8dg98) | not counted |
+| **Write for a challenge from its page.** The text is entered by itself, and the page says what is still missing | Likes the challenge and has nothing published yet. Before, only a finished text could enter | *Our judgement* | Enter a challenge |
+
 ## Left out on purpose
 
 Ideas marked ¹ come from the first Aetha, the group project this site grew out of.
@@ -87,7 +101,8 @@ Ideas marked ¹ come from the first Aetha, the group project this site grew out 
 | Points, levels, badges, frames around the picture, prizes for inviting friends, leaderboards ¹ | They reward clicking, not reading. On WTR-LAB [levels hand out votes and requests](https://wtr-lab.com/en/faq/5/about-xp-and-leveling); Aetha has nothing to hand out | Readers ask for it |
 | Hours read, "last seen", the reading history or whom somebody follows, on the profile | [WTR-LAB shows hours and chapters read](https://wtr-lab.com/en/leaderboard). What somebody reads is their own business, and on The StoryGraph the wish to show it [got 8 votes](https://roadmap.thestorygraph.com/requests-ideas/posts/author-profile) | People ask to show it, each for themselves |
 | Pinned stories and a background picture on the profile | Two ways of sorting do the same job as long as writers have a few dozen works | A writer with more works asks |
-| Changing the username | It is the address of the profile, so links on WhatsApp and Facebook would break. The name that people see can be changed at any time | Several people ask |
+| Changing the username | The site makes it from the name, and it is the address of the profile, so links on WhatsApp and Facebook would break. The name that people see can be changed at any time | Several people ask |
+| Joining with a phone number | Every text message costs money. An Android phone usually has a Google account, and then [one button](../DEPLOY.md#sign-in-with-google-optional) is enough | People write that they have no email address |
 | Polls | A note under the chapter and its comments do the same | Writers with hundreds of readers ask for it |
 | Filters that include *and* exclude tags | WTR-LAB needs them for [113,000 novels](https://wtr-lab.com/en/news/457). Here they would be many more switches over a few shelves | There are 2,000 stories |
 | E-book download for readers | Local writers fear copying: the app Storyflix even [forbids screenshots](https://apps.apple.com/app/id6450483518). Saving a chapter for offline reading covers the need | Writers want to allow it for their own story |

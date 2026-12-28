@@ -69,6 +69,7 @@ A feature is here only if somebody needs it. [docs/FEATURES.md](docs/FEATURES.md
 - Listen to a chapter with the voice of the phone or computer
 - Search finds Sinhala and Tamil titles typed in English letters
 - No account needed to read. Your place is kept on the device, or in your library on every device once you sign in
+- The site asks for an account only when a button needs one, and then does what was pressed. Joining takes an email address, a name in any script and a password
 - Follow a story or a writer, with a notice on the phone if you want one. Save stories for later or in lists of your own
 - The end of a story and the search lead to the page of its writer, where novels, short stories and poems stand apart
 - Your own page shows your reviews and the lists you made public. What you read and whom you follow stays private
@@ -78,11 +79,12 @@ A feature is here only if somebody needs it. [docs/FEATURES.md](docs/FEATURES.md
 
 **Writing**
 - Three kinds of work: a novel in chapters, a short story, a poem. A story or a poem is published from one page
+- Every account can write. What has just come out opens as readers see it, with the link to send to them
 - Type Sinhala with English letters (`mama gedhara yanavaa` becomes මම ගෙදර යනවා)
 - Open a Word file, also one in an old Sinhala or Tamil font (FM Abhaya, Bamini), and download a whole story as Word
 - Unsaved text is kept on the device, drafts save themselves, and chapters can be scheduled
 - Statistics that show where readers stop, a note under a chapter, and a link for tips
-- Writing challenges with a deadline, a minimum length, an entry list and winners
+- Writing challenges with a deadline, a minimum length, an entry list and winners. A text written for one is entered by itself, and its writer is told what is still missing
 
 **Between readers and writers**
 - Hearts, one-tap ratings, reviews, comments, and lines or whole poems shared as pictures
@@ -167,10 +169,11 @@ These are the main ones. `backend/internal/router/router.go` lists every route, 
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/api/auth/register` | Create account |
+| `POST` | `/api/auth/register` | Create an account from an email address, a name and a password |
 | `POST` | `/api/auth/login` | Login and issue cookies |
 | `POST` | `/api/auth/refresh` | Refresh access token |
 | `POST` | `/api/auth/logout` | Revoke session |
+| `GET` `POST` | `/api/auth/google/new` | Somebody new came through Google: the name to confirm, then the account |
 | `GET` | `/api/auth/me` | Current authenticated user |
 | `GET` | `/api/user/profile` | Current user profile |
 | `PUT` | `/api/user/profile` | Update reader/author profile |
@@ -182,10 +185,9 @@ These are the main ones. `backend/internal/router/router.go` lists every route, 
 | `PUT` | `/api/user/lists/:id/novels/:slug` | Save a story to a list (`later` is the built-in one) |
 | `POST` | `/api/novels/:slug/reviews` | Rate a story, with or without words |
 | `POST` | `/api/chapters/:id/corrections` | Point out a mistake to the writer |
-| `POST` | `/api/author/become` | Upgrade account to author |
 | `GET` | `/api/author/novels` | List authored novels |
-| `GET` | `/api/author/novels/:id` | Fetch one authored novel |
-| `POST` | `/api/author/novels` | Create a novel, or a story or poem together with its text |
+| `GET` | `/api/author/novels/:id` | Fetch one authored novel, and the running challenge it is entered in |
+| `POST` | `/api/author/novels` | Create a novel, or a story or poem together with its text, also for a challenge |
 | `PUT` | `/api/author/novels/:id` | Update novel metadata |
 | `DELETE` | `/api/author/novels/:id` | Delete novel |
 | `POST` | `/api/author/novels/:id/chapters` | Create chapter |
@@ -194,6 +196,8 @@ These are the main ones. `backend/internal/router/router.go` lists every route, 
 | `GET` | `/api/author/novels/:id/stats` | Reads per day and per chapter |
 | `GET` | `/api/author/novels/:id/corrections` | Mistakes that readers pointed out |
 | `GET` | `/api/author/novels/:id/export` | The whole story as a Word file |
+| `GET` | `/api/author/challenges/:slug/works` | The writer's own works that are in a challenge or could be |
+| `POST` | `/api/author/challenges/:slug/enter` | Enter one of them |
 
 ### Catalog Query Parameters
 
@@ -238,9 +242,9 @@ cd frontend
 npm run test:e2e
 ```
 
-These run against the Docker setup on port 3001. One part opens every page, and measures them on the narrowest phones in Sinhala and Tamil. The other follows whole journeys: publishing a story or a poem, taking a story down, writing on two devices, choosing a language, reading, coming back on another device, listening, saving, correcting, Word files, stories for adults, phone notices, translation, offline reading, profiles, a new email address and deleting an account. Install the browser once with `npx playwright install chromium`.
+These run against the Docker setup on port 3001. One part opens every page, and measures them on the narrowest phones in Sinhala and Tamil. The other follows whole journeys: joining by way of a button, publishing a story or a poem, writing for a challenge, taking a story down, writing on two devices, choosing a language, reading, coming back on another device, listening, saving, correcting, Word files, stories for adults, phone notices, translation, offline reading, profiles, a new email address and deleting an account. Install the browser once with `npx playwright install chromium`.
 
-One run signs up eighteen test accounts, and the site accepts 30 sign-ups in five minutes from one address. Wait a few minutes before running everything again.
+One run signs up twenty-one test accounts, and the site accepts 30 sign-ups in five minutes from one address. Wait a few minutes before running everything again.
 
 ### API smoke test
 

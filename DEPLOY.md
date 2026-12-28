@@ -93,12 +93,14 @@ dc up -d backend
 
 ## Sign in with Google (optional)
 
+It is worth setting up: people need no password and no email to confirm their address, and an Android phone usually has a Google account on it already.
+
 In the Google Cloud console create an OAuth client of type *Web application* with the redirect address `https://your-domain/api/auth/google/callback`. Put its ID and secret in `.env` and run `up -d` again. The button appears by itself.
 
 ## Good to know
 
 - Without `SMTP_HOST`, password reset links are written to the backend log instead of being sent, and email addresses are not checked.
-- With SMTP set up, people must confirm their email address before they can publish. They can write and save drafts before that, and put a mistyped address right in the settings.
+- With SMTP set up, people must confirm their email address before they can publish, comment, rate or send a correction. Nothing stops them before that: they can read, follow stories and write drafts. A mistyped address can be put right in the settings.
 - A new address counts only after its mailbox has answered, and the old mailbox is told. If somebody writes that their account was stolen this way, **Admin → History** shows the former address for 90 days. Suspend the account until you know whose it is.
 - When you take a story down, its writer is told the reason you choose. When you suspend an account, its stories, comments and ratings disappear with it, and come back when you restore the account.
 - People can delete their account themselves, at the bottom of the settings. If somebody who cannot sign in asks you by mail, write to the address of the account and wait for a yes, because a sender can be forged. Then run `docker compose -f docker-compose.prod.yml exec backend ./server delete-account them@example.com`. Their stories go with it. Backups still hold them until they are replaced.
